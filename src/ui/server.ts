@@ -93,6 +93,7 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (url.pathname === '/api/accounts/import') return handle(res, async () => call('importAccount', body));
       if (url.pathname === '/api/accounts/login') return handle(res, async () => call('startAccountLogin', body));
       if (url.pathname === '/api/updates/check') return handle(res, () => call('checkForUpdates'));
+      if (url.pathname === '/api/dns/flush') return handle(res, () => call('flushDnsCache'));
       if (url.pathname === '/api/updates/install') return handle(res, () => options.daemon ? options.daemon.installUpdate() : Promise.reject(new Error('Updates are installed by the background service. Run `cftunnel update`.')));
       if (url.pathname === '/api/daemon/shutdown') return handle(res, () => options.daemon ? options.daemon.shutdown({ resume: body.resume === true }) : Promise.reject(new Error('This UI is not running as the background service.')));
       const account = url.pathname.match(/^\/api\/accounts\/([^/]+)\/(verify|rename|remove|default)$/);
@@ -102,6 +103,8 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       }
       const action = url.pathname.match(/^\/api\/projects\/([^/]+)\/(start|stop|retry|restart|replace-dns|replace-tunnel)$/);
       if (action) return handle(res, () => action[2] === 'replace-dns' ? call('replaceDns', id(action[1])) : action[2] === 'replace-tunnel' ? call('replaceTunnel', id(action[1])) : service[action[2]](id(action[1])));
+      const dnsCheck = url.pathname.match(/^\/api\/projects\/([^/]+)\/dns-check$/);
+      if (dnsCheck) return handle(res, () => call('checkProjectDns', id(dnsCheck[1])));
       const management = url.pathname.match(/^\/api\/projects\/([^/]+)\/(relink|remove-local|settings|update|delete)$/);
       if (management) {
         const projectId = id(management[1]);

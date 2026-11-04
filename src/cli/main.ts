@@ -46,8 +46,10 @@ Everyday:
                               Manage Cloudflare accounts (one certificate per account)
   cftunnel settings [get [KEY] | set KEY VALUE]
   cftunnel update [--check]   Check for or install a new cftunnel version
+  cftunnel dns check --project ID | flush
+                              Check that this computer resolves a custom domain, or clear the DNS cache
 
-Commands: init create quick start stop restart status doctor ui tray daemon autostart account settings update
+Commands: init create quick start stop restart status doctor ui tray daemon autostart account settings update dns
 Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project ID --port PORT --dry-run --yes --json --no-open --browser --foreground
 UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
@@ -229,6 +231,16 @@ async function launch() {
   console.log('Invalid choice. Run `cftunnel` again and choose 1, 2, or 3.'); process.exitCode = 2;
 }
 
+async function dnsCommand(action?: string) {
+  const running = await connectDaemon(dataDir);
+  const service = running ? remoteService(running) : localService();
+  try {
+    if (action === 'check') { const projectId = value('--project'); if (!projectId) throw new Error('Choose a project with --project ID.'); return print(await service.checkProjectDns(projectId)); }
+    if (action === 'flush') { if (process.platform === 'darwin') console.log('macOS asks for your password to clear the DNS cache.'); return print(await service.flushDnsCache()); }
+    console.log('Usage: cftunnel dns check --project ID | cftunnel dns flush'); process.exitCode = 2;
+  } finally { service.close(); }
+}
+
 async function main() {
   if (['help', '--help', '-h'].includes(command)) return help();
   if (command === 'launch') return launch();
@@ -240,6 +252,7 @@ async function main() {
   if (command === 'account' || command === 'accounts') return account(args[1]);
   if (command === 'settings') return settings(args[1]);
   if (command === 'update') return update();
+  if (command === 'dns') return dnsCommand(args[1]);
   if (command === 'init' && !stdin.isTTY) interactiveRequired();
   if (command === 'doctor') { const service = localService(); print(await service.doctor()); service.close(); return; }
   // Connectors run inside the background service so they outlive this command.

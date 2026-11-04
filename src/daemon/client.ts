@@ -31,6 +31,7 @@ export function remoteService(client: DaemonClient): any {
     execute: (planId: string, confirmations: string[]) => client.post('/api/execute', { planId, confirmations }),
     start: (id: string) => project(id, 'start'), stop: (id: string) => project(id, 'stop'),
     restart: (id: string) => project(id, 'restart'), retry: (id: string) => project(id, 'retry'), replaceDns: (id: string) => project(id, 'replace-dns'),
+    checkProjectDns: (id: string) => project(id, 'dns-check'), flushDnsCache: () => client.post('/api/dns/flush'),
     close: () => undefined,
   };
 }

@@ -18,6 +18,8 @@ import { createAutostartBackend, type AutostartBackend } from '../providers/auto
 import { findExecutable, withCommonBinDirs } from '../providers/executables.js';
 import { UpdateService } from './updates.js';
 import { validateTunnelConfig } from '../core/validation.js';
+import { checkLocalDns, type LocalDnsResult } from '../core/local-dns.js';
+import { flushDnsCache, type DnsFlushResult } from '../providers/dns-cache.js';
 
 const PLAN_TTL_MS = 10 * 60_000;
 
@@ -32,7 +34,10 @@ export class TunnelKitService {
   private readonly runtime?: RuntimeInfo; private readonly cloudflaredExecutable?: string;
   private activeWorkflows = 0;
   private readonly starting = new Set<string>();
-  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string }) {
+  /** The latest local DNS check per running custom-domain project; only kept while the connector runs. */
+  private readonly localDns = new Map<string, LocalDnsResult>();
+  private readonly dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; private readonly dnsFlush?: () => Promise<DnsFlushResult>;
+  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult> }) {
     Object.assign(this, options); this.database = options.database;
   }
   private readonly database?: Database.Database;
@@ -66,7 +71,8 @@ export class TunnelKitService {
       let session: any; try { session = this.store.getLatestSession(project.id); } catch {}
       const observed = session ? this.supervisor.status(session.processKey) : { state: 'stopped', logs: '' };
       const status = this.starting.has(project.id) ? 'Starting' : !existsSync(project.path) ? 'Needs attention' : observed.state === 'running' ? 'Running' : 'Stopped';
-      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname ? `https://${tunnel.hostname}` : undefined), processState: observed.state, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid) };
+      const dns = observed.state === 'running' ? this.localDns.get(project.id) : undefined;
+      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname ? `https://${tunnel.hostname}` : undefined), processState: observed.state, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning: dns?.issue };
     });
   }
 
@@ -111,28 +117,29 @@ export class TunnelKitService {
     const missing = plan.confirmations.filter(item => !confirmations.includes(item));
     if (missing.length) throw new Error(`Confirmation required for: ${missing.join(', ')}`);
     this.plans.delete(id);
-    return this.track(plan.kind, () => plan.kind === 'quick' ? this.quickWorkflow.run(plan.input) : this.namedWorkflow.run(plan.input));
+    const result = await this.track(plan.kind, () => plan.kind === 'quick' ? this.quickWorkflow.run(plan.input) : this.namedWorkflow.run(plan.input));
+    return plan.kind === 'named' ? this.withLocalDns(result) : result;
   }
 
   async retry(projectId: string): Promise<any> {
     const tunnel = this.store.getTunnelForProject(projectId); const kind = tunnel?.kind === 'named' ? 'named' : 'quick';
     this.starting.add(projectId);
-    try { return await this.track(kind, () => kind === 'named' ? this.namedWorkflow.retry(projectId) : this.quickWorkflow.restart(projectId)); }
+    try { const result = await this.track(kind, () => kind === 'named' ? this.namedWorkflow.retry(projectId) : this.quickWorkflow.restart(projectId)); return kind === 'named' ? await this.withLocalDns(result) : result; }
     finally { this.starting.delete(projectId); }
   }
-  async stop(projectId: string): Promise<void> { const tunnel = this.store.getTunnelForProject(projectId); return tunnel?.kind === 'named' ? this.namedWorkflow.stop(projectId) : this.quickWorkflow.stop(projectId); }
+  async stop(projectId: string): Promise<void> { this.localDns.delete(projectId); const tunnel = this.store.getTunnelForProject(projectId); return tunnel?.kind === 'named' ? this.namedWorkflow.stop(projectId) : this.quickWorkflow.stop(projectId); }
   async start(projectId: string): Promise<any> { return this.retry(projectId); }
   /** Points the hostname at this project's tunnel even when another DNS record exists. Only called after the user confirms. */
   async replaceDns(projectId: string): Promise<any> {
     const tunnel = this.store.getTunnelForProject(projectId);
     if (tunnel?.kind !== 'named') throw new Error('Only custom-domain projects have a DNS record.');
-    return this.track('named', () => this.namedWorkflow.retry(projectId, { replaceDns: true }));
+    return this.withLocalDns(await this.track('named', () => this.namedWorkflow.retry(projectId, { replaceDns: true })));
   }
   /** Deletes a leftover Cloudflare tunnel that has this project's tunnel name, then creates a fresh one. Only called after the user confirms. */
   async replaceTunnel(projectId: string): Promise<any> {
     const tunnel = this.store.getTunnelForProject(projectId);
     if (tunnel?.kind !== 'named') throw new Error('Only custom-domain projects have a Cloudflare tunnel.');
-    return this.track('named', () => this.namedWorkflow.retry(projectId, { replaceTunnel: true }));
+    return this.withLocalDns(await this.track('named', () => this.namedWorkflow.retry(projectId, { replaceTunnel: true })));
   }
   async restart(projectId: string): Promise<any> { try { await this.stop(projectId); } catch {} return this.start(projectId); }
 
@@ -143,6 +150,31 @@ export class TunnelKitService {
       if (kind === 'quick' && result?.state === 'succeeded' && result.publicUrl) this.feed.push({ type: 'quick-url', title: 'Quick Tunnel is live', message: result.publicUrl, projectId: result.projectId, notify: this.getSettings().notifyOnQuickUrl });
       return result;
     } finally { this.activeWorkflows--; }
+  }
+
+  /** Adds the local DNS check to a successful custom-domain start, so the dashboard can warn about a stale cache. */
+  private async withLocalDns(result: any): Promise<any> {
+    if (result?.state !== 'succeeded' || !result.projectId || !this.dnsCheck) return result;
+    const localDns = await this.checkProjectDns(result.projectId).catch(() => undefined);
+    return localDns ? { ...result, localDns } : result;
+  }
+  /** Checks whether this computer resolves the project's hostname the way public DNS does. */
+  async checkProjectDns(projectId: string): Promise<LocalDnsResult> {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (tunnel?.kind !== 'named' || !tunnel.hostname) throw new Error('Only custom-domain projects have a hostname to check.');
+    if (!this.dnsCheck) throw new Error('DNS checks are not available.');
+    const result = await this.dnsCheck(tunnel.hostname);
+    this.localDns.set(projectId, result);
+    return result;
+  }
+  /** Clears the operating system DNS cache (macOS asks for an administrator password), then checks the running custom domains again. */
+  async flushDnsCache(): Promise<any> {
+    if (!this.dnsFlush) throw new Error('Clearing the DNS cache is not available.');
+    const flushed = await this.dnsFlush();
+    const results = [];
+    for (const id of this.runningProjectIds()) if (this.store.getTunnelForProject(id)?.kind === 'named') results.push(await this.checkProjectDns(id).catch(() => undefined));
+    const stale = results.filter(result => result?.state === 'stale-cache');
+    return { ...flushed, results, warnings: stale.length ? [`${stale.map(result => result!.hostname).join(', ')} still cannot be resolved here. Restart the browser, or wait a few minutes.`] : [] };
   }
 
   runningProjectIds(): string[] { return this.store.listProjects().filter((project: any) => { try { return this.supervisor.status(this.store.getLatestSession(project.id).processKey).state === 'running'; } catch { return false; } }).map((project: any) => project.id); }
@@ -313,6 +345,6 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
     packageName: options.packageName ?? 'cloudflare-tunnel-kit', currentVersion: options.version, nodePath: runtime.nodePath, cliPath: runtime.cliPath,
     cloudflared: async () => { const found = findExecutable(executable()); const result = await adapter().version(); return { version: result.ok ? result.value.version : undefined, path: found }; },
   }) : undefined;
-  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable });
+  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache() });
   return service;
 }

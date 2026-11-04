@@ -75,6 +75,8 @@ Signing in never replaces `~/.cloudflared/cert.pem`. When you create a tunnel, c
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |
 | `cftunnel doctor` | Check Node.js, cloudflared, and accounts |
+| `cftunnel dns check --project <id>` | Check that this computer resolves a custom domain |
+| `cftunnel dns flush` | Clear the DNS cache (macOS asks for your password) |
 
 Run `cftunnel help` for every option.
 
@@ -85,6 +87,7 @@ Run `cftunnel help` for every option.
 | The local service refused the connection | Start your local app at the URL shown on the project, then click **Start**. |
 | The hostname already has a DNS record | Click **Replace DNS record** if the old record can go, or use another hostname. |
 | Cloudflare account not connected / login expired | **Settings → Accounts → Add account** or **Sign in again**. |
+| The tunnel runs but this computer cannot resolve the hostname | Your computer cached a "not found" answer from before the DNS record existed. Click **Clear DNS cache** on the project, or wait up to 30 minutes. Restart the browser if it still fails. |
 | Launch at login points to a missing node | You switched Node versions; click **Repair** in Settings or run `cftunnel autostart enable`. |
 
 `cftunnel daemon status` shows where the logs are kept.
