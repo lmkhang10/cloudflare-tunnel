@@ -1,9 +1,9 @@
 // Electron main process for the menu bar app. It never opens the database: every action goes
 // through the background daemon's loopback API, so the native better-sqlite3 build is not needed here.
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron';
-import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { findDaemon, type DaemonInfo } from '../daemon/lock.js';
+import { spawnDetached } from '../daemon/client.js';
 import { trayIconPng } from './icon.js';
 import { logoPath } from './bundle.js';
 
@@ -41,7 +41,7 @@ async function api(method: 'GET' | 'POST', pathname: string, body: unknown = {})
 async function ensureDaemon(): Promise<DaemonInfo | undefined> {
   daemon = await findDaemon(dataDir);
   if (daemon || !cliPath) return daemon;
-  spawn(nodePath, [cliPath, 'daemon', 'start'], { detached: true, stdio: 'ignore', env: process.env }).unref();
+  try { await spawnDetached(nodePath, [cliPath, 'daemon', 'start']); } catch { return undefined; }
   for (let attempt = 0; attempt < 75 && !daemon; attempt++) { await new Promise(resolve => setTimeout(resolve, 200)); daemon = await findDaemon(dataDir); }
   return daemon;
 }
@@ -87,9 +87,11 @@ function notify(title: string, body: string): void {
   notification.show();
 }
 
-function relaunchForNewVersion(): void {
+async function relaunchForNewVersion(): Promise<void> {
   // The CLI reinstalls the desktop runtime if the new release pins another Electron, then starts a fresh tray.
-  if (cliPath) spawn(nodePath, [cliPath, 'tray', '--yes', '--background', '--delay', '1500'], { detached: true, stdio: 'ignore', env: process.env }).unref();
+  if (!cliPath) return;
+  try { await spawnDetached(nodePath, [cliPath, 'tray', '--yes', '--background', '--delay', '1500']); }
+  catch (error) { notify('Desktop update', error instanceof Error ? error.message : String(error)); firstVersion = daemon?.version; return; }
   quitting = true; app.exit(0);
 }
 

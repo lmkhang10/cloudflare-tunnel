@@ -6,6 +6,8 @@ import { WorkflowRunner } from './workflow.js';
 import type { StateStore } from '../persistence/store.js';
 import type { ProcessSupervisor } from '../providers/process-supervisor.js';
 
+const activeConnectorError = { code: 'CONNECTOR_ALREADY_RUNNING', reason: 'A Quick Tunnel connector is already running for this project.', fix: 'Stop or restart the project instead of starting it again.' };
+
 export class QuickTunnelWorkflow {
   private readonly store: StateStore;
   private readonly supervisor: ProcessSupervisor;
@@ -24,7 +26,14 @@ export class QuickTunnelWorkflow {
   async run(input: { projectPath: string; displayName?: string; profile: Profile; localUrl: string }): Promise<any> {
     const validation = validateTunnelConfig({ profile: input.profile, operation: 'quick', localUrl: input.localUrl, projectRoot: input.projectPath });
     if (!validation.ok) return { state: 'failed', error: validation.issues[0], issues: validation.issues };
-    const project = this.store.saveProject({ displayName: input.displayName ?? path.basename(input.projectPath), path: path.resolve(input.projectPath), profile: input.profile });
+    const projectPath = path.resolve(input.projectPath);
+    const saved = this.store.listProjects().find(project => project.path === projectPath);
+    if (saved && this.store.getTunnelForProject(saved.id)?.kind === 'named') {
+      const error = { code: 'PROJECT_TUNNEL_KIND_CONFLICT', reason: 'This folder already has a saved custom-domain project.', fix: 'Choose a different project folder or manage the existing project.' };
+      return { state: 'failed', projectId: saved.id, error };
+    }
+    if (saved && this.connectorIsActive(`quick:${saved.id}`)) return { state: 'failed', projectId: saved.id, error: activeConnectorError };
+    const project = this.store.saveProject({ displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile });
     this.store.saveTunnel({ projectId: project.id, kind: 'quick', localUrl: input.localUrl });
     const run = this.store.createWorkflow({ projectId: project.id, kind: 'quick' });
     const runner = new WorkflowRunner(this.store, run.id);
@@ -35,10 +44,9 @@ export class QuickTunnelWorkflow {
     }
     await runner.step('origin', async () => ({ state: origin.warning ? 'warning' : 'succeeded', value: origin, effects: ['Verified the local application is reachable.'] }));
     const sessionKey = `quick:${project.id}`;
-    if (['starting', 'running', 'stopping'].includes(this.supervisor.status(sessionKey).state)) {
-      const error = { code: 'CONNECTOR_ALREADY_RUNNING', reason: 'A Quick Tunnel connector is already running for this project.', fix: 'Stop or restart the project instead of starting it again.' };
-      runner.fail('connector', error);
-      return { state: 'failed', projectId: project.id, runId: run.id, error };
+    if (this.connectorIsActive(sessionKey)) {
+      runner.fail('connector', activeConnectorError);
+      return { state: 'failed', projectId: project.id, runId: run.id, error: activeConnectorError };
     }
     try {
       const session = await this.supervisor.start({ key: sessionKey, executable: this.executable(), args: [...this.baseArgs, 'tunnel', ...this.runArgs(), '--url', input.localUrl], env: this.env });
@@ -55,6 +63,10 @@ export class QuickTunnelWorkflow {
       runner.fail('connector', safe);
       return { state: 'failed', projectId: project.id, runId: run.id, error: safe };
     }
+  }
+
+  private connectorIsActive(sessionKey: string): boolean {
+    return ['starting', 'running', 'stopping'].includes(this.supervisor.status(sessionKey).state);
   }
 
   async stop(projectId: string): Promise<void> {

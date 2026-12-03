@@ -4,13 +4,13 @@ import { mkdtemp, mkdir, writeFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStateDatabase, StateStore, ProcessSupervisor, NamedTunnelWorkflow, TunnelKitService, CloudflareDnsClient } from '../dist/index.js';
+import { openStateDatabase, StateStore, ProcessSupervisor, NamedTunnelWorkflow, QuickTunnelWorkflow, TunnelKitService, CloudflareDnsClient } from '../dist/index.js';
 
 const fixture = fileURLToPath(new URL('./helpers/fake-cloudflared.js', import.meta.url));
 const UUID = '11111111-1111-4111-8111-111111111111';
 const OLD = '22222222-2222-4222-8222-222222222222';
 
-async function harness({ existing = [] } = {}) {
+async function harness({ existing = [], denyHostname } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'cf-lifecycle-'));
   const credentials = path.join(root, `${UUID}.json`); await writeFile(credentials, '{}');
   const db = openStateDatabase(path.join(root, 'state.db')); const store = new StateStore(db);
@@ -20,7 +20,11 @@ async function harness({ existing = [] } = {}) {
     async listTunnels() { return { ok: true, value: tunnels }; },
     async createTunnel(name) { calls.push(['create', name]); await writeFile(credentials, '{}'); tunnels.push({ uuid: UUID, name, connections: 0 }); return { ok: true, value: { uuid: UUID, credentialsFile: credentials } }; },
     async validateIngress() { return { ok: true, value: { valid: true } }; },
-    async routeDns(tunnel, hostname) { calls.push(['route', tunnel, hostname]); return { ok: true, value: { hostname } }; },
+    async routeDns(tunnel, hostname) {
+      calls.push(['route', tunnel, hostname]);
+      if (hostname === denyHostname) return { ok: false, error: { code: 'DNS_PERMISSION_DENIED' } };
+      return { ok: true, value: { hostname } };
+    },
     async info() { return { ok: true, value: { connectorState: 'healthy' } }; },
     async deleteTunnel(uuid) { calls.push(['delete-tunnel', uuid]); tunnels = tunnels.filter(item => item.uuid !== uuid); return { ok: true, value: { deleted: true, alreadyGone: false } }; },
   };
@@ -32,7 +36,8 @@ async function harness({ existing = [] } = {}) {
     baseArgs: [fixture], env: { ...process.env, FAKE_CLOUDFLARED_SCENARIO: 'connector-running' },
     originCheck: async () => ({ reachable: true, status: 200 }), publicCheck: async () => ({ reachable: true, status: 200 }),
   });
-  const service = new TunnelKitService({ store, supervisor, quickWorkflow: {}, namedWorkflow, cloudflare });
+  const quickWorkflow = new QuickTunnelWorkflow({ store, supervisor, executable: process.execPath, baseArgs: [fixture], env: { ...process.env, FAKE_CLOUDFLARED_SCENARIO: 'quick-running' }, originCheck: async () => ({ reachable: true, status: 200 }) });
+  const service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare });
   const projectPath = path.join(root, 'shop'); await mkdir(projectPath);
   const input = { projectPath, displayName: 'Shop', profile: 'custom', localUrl: 'http://127.0.0.1:8000', tunnelName: 'shop', hostname: 'dev.example.com' };
   const cleanup = async () => { await supervisor.stopAll?.(); db.close(); await rm(root, { recursive: true, force: true }); };
@@ -45,7 +50,7 @@ test('delete stops the connector and removes the tunnel, DNS record, and local f
   assert.equal(created.state, 'succeeded');
   const result = await h.service.deleteProject(created.projectId);
   assert.equal(result.deleted, true); assert.equal(result.tunnelDeleted, true); assert.deepEqual(result.warnings, []);
-  assert.deepEqual(h.calls.filter(call => call[0].startsWith('delete')), [['delete-dns', 'dev.example.com', UUID], ['delete-tunnel', UUID]]);
+  assert.deepEqual(h.calls.filter(call => call[0].startsWith('delete')), [['delete-tunnel', UUID], ['delete-dns', 'dev.example.com', UUID]]);
   assert.equal(h.store.listProjects().length, 0);
   await assert.rejects(stat(h.credentials)); await assert.rejects(stat(path.join(h.projectsDir, created.projectId)));
   // The same names work again right away.
@@ -54,13 +59,14 @@ test('delete stops the connector and removes the tunnel, DNS record, and local f
   await h.cleanup();
 });
 
-test('delete keeps the project when Cloudflare refuses to delete the tunnel', async () => {
+test('delete keeps the project and DNS record when Cloudflare refuses to delete the tunnel', async t => {
   const h = await harness();
+  t.after(h.cleanup);
   const created = await h.namedWorkflow.run(h.input);
   h.namedWorkflow.cloudflareFor = () => ({ deleteTunnel: async () => ({ ok: false, error: { code: 'CLOUDFLARED_COMMAND_FAILED', summary: 'boom' } }) });
   await assert.rejects(h.service.deleteProject(created.projectId), /Could not delete the Cloudflare tunnel: boom/);
   assert.equal(h.store.listProjects().length, 1);
-  await h.cleanup();
+  assert.deepEqual(h.calls.filter(call => call[0] === 'delete-dns'), []);
 });
 
 test('edit changes the port, restarts a running tunnel, and drops the old DNS record on a new hostname', async () => {
@@ -85,6 +91,57 @@ test('edit rejects renaming an existing tunnel and invalid URLs', async () => {
   await assert.rejects(h.service.updateProject(created.projectId, { localUrl: 'ftp://x' }), /http or https/);
   await h.cleanup();
 });
+
+test('editing a running hostname keeps the old DNS record when the new route is refused', async t => {
+  const h = await harness({ denyHostname: 'api.example.com' });
+  t.after(h.cleanup);
+  const created = await h.namedWorkflow.run(h.input);
+  assert.equal(created.state, 'succeeded');
+  const edited = await h.service.updateProject(created.projectId, { hostname: 'api.example.com' });
+  assert.equal(edited.result.error.code, 'DNS_PERMISSION_DENIED');
+  assert.deepEqual(h.calls.filter(call => call[0] === 'delete-dns'), []);
+  assert.match(edited.warnings.join(' '), /dev\.example\.com/);
+});
+
+for (const [firstKind, secondKind] of [['named', 'quick'], ['quick', 'named']]) {
+  test(`a new ${secondKind} tunnel cannot overwrite a saved ${firstKind} project`, async t => {
+    const h = await harness();
+    t.after(h.cleanup);
+    const prepare = input => input.kind === 'named' ? h.service.prepareNamed(input) : h.service.prepareQuick(input);
+    const firstPlan = await prepare({ ...h.input, kind: firstKind });
+    const first = await h.service.execute(firstPlan.id, firstPlan.confirmations);
+    assert.equal(first.state, 'succeeded');
+    const saved = h.store.getTunnelForProject(first.projectId);
+    const secondPlan = await prepare({ ...h.input, kind: secondKind, displayName: 'Replacement' });
+    const second = await h.service.execute(secondPlan.id, secondPlan.confirmations);
+    assert.equal(second.error?.code, 'PROJECT_TUNNEL_KIND_CONFLICT');
+    assert.deepEqual(h.store.getTunnelForProject(first.projectId), saved);
+    assert.equal(h.store.getProject(first.projectId).displayName, 'Shop');
+    assert.deepEqual(h.service.runningProjectIds(), [first.projectId]);
+  });
+}
+
+for (const kind of ['named', 'quick']) {
+  test(`a second ${kind} start leaves the running connector settings intact`, async t => {
+    const h = await harness();
+    t.after(h.cleanup);
+    const prepare = input => kind === 'named' ? h.service.prepareNamed(input) : h.service.prepareQuick(input);
+    const firstPlan = await prepare(h.input);
+    const first = await h.service.execute(firstPlan.id, firstPlan.confirmations);
+    assert.equal(first.state, 'succeeded');
+    const saved = h.store.getTunnelForProject(first.projectId);
+    const calls = [...h.calls];
+    const secondPlan = await prepare({ ...h.input, displayName: 'Replacement', hostname: 'api.example.com', localUrl: 'http://127.0.0.1:9000' });
+    const second = await h.service.execute(secondPlan.id, secondPlan.confirmations);
+    assert.equal(second.error?.code, 'CONNECTOR_ALREADY_RUNNING');
+    assert.deepEqual(h.store.getTunnelForProject(first.projectId), saved);
+    assert.equal(h.store.getProject(first.projectId).displayName, 'Shop');
+    assert.deepEqual(h.calls, calls);
+    assert.deepEqual(h.service.runningProjectIds(), [first.projectId]);
+    const restarted = await h.service.restart(first.projectId);
+    assert.equal(restarted.state, 'succeeded');
+  });
+}
 
 test('a leftover tunnel with the same name can be replaced on request', async () => {
   const h = await harness({ existing: [{ uuid: OLD, name: 'shop', connections: 0 }] });

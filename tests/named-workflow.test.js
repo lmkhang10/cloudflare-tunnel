@@ -45,6 +45,17 @@ test('stops at authentication instead of replacing the Cloudflare login silently
   h.db.close(); await rm(h.root, { recursive: true, force: true });
 });
 
+test('retries a custom domain setup after authentication becomes available', async t => {
+  const h = await harness({ requireLogin: true });
+  t.after(async () => { await h.supervisor.stopAll(); h.db.close(); await rm(h.root, { recursive: true, force: true }); });
+  const account = h.store.saveAccount({ label: 'Work', certPath: path.join(h.root, 'cert.pem'), source: 'import' });
+  const first = await h.workflow.run({ ...input(h.root), accountId: account.id });
+  assert.equal(first.error.code, 'AUTH_STALE');
+  const second = await h.workflow.retry(first.projectId);
+  assert.equal(second.state, 'succeeded');
+  assert.equal(h.store.getTunnelForProject(first.projectId).accountId, account.id);
+});
+
 test('completes create, config, DNS, connector, and health', async () => {
   const h = await harness();
   const result = await h.workflow.run(input(h.root));

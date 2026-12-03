@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
+import { isIPv4 } from 'node:net';
 import { domainToASCII } from 'node:url';
 import type { TunnelConfig, ValidationIssue, ValidationResult } from './types.js';
 
@@ -7,7 +8,7 @@ function issue(code: string, reason: string, fix: string, field?: string): Valid
 function safeOrigin(url: URL, input: TunnelConfig): ValidationIssue | undefined {
   if (url.username || url.password) return issue('INPUT_UNSAFE_ORIGIN', 'localUrl must not contain username or password information.', 'Remove credentials from the URL and configure authentication in the local application.', 'localUrl');
   const hostname = url.hostname.toLowerCase();
-  const loopback = hostname === 'localhost' || hostname === '::1' || hostname === '127.0.0.1' || hostname.startsWith('127.');
+  const loopback = hostname === 'localhost' || hostname === '[::1]' || (hostname.startsWith('127.') && isIPv4(hostname));
   if (loopback) return undefined;
   if (input.allowPrivateNetwork || input.allowPublicOrigin) return undefined;
   return issue('INPUT_UNSAFE_ORIGIN', 'Only loopback origins are allowed by default.', 'Use localhost or 127.0.0.1, or explicitly enable the reviewed advanced network option.', 'localUrl');
@@ -28,7 +29,8 @@ export function validateTunnelConfig(input: TunnelConfig): ValidationResult {
   if (input.operation === 'create' && !input.hostname) issues.push(issue('INPUT_HOSTNAME_REQUIRED', 'Named tunnels require a public hostname.', 'Use a hostname from a domain already managed by Cloudflare, such as dev.example.com.', 'hostname'));
   if (input.tunnelName && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(input.tunnelName)) issues.push(issue('INPUT_INVALID_TUNNEL_NAME', 'Tunnel name is not DNS-safe.', 'Use 1-63 lowercase letters, numbers, or hyphens.', 'tunnelName'));
   const asciiHostname = input.hostname ? domainToASCII(input.hostname.trim().toLowerCase()) : '';
-  if (input.hostname && (!asciiHostname || asciiHostname.includes('*') || !/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/i.test(asciiHostname))) {
+  const publicHostname = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/i;
+  if (input.hostname && (!publicHostname.test(asciiHostname) || isIPv4(asciiHostname) || asciiHostname.endsWith('.localhost'))) {
     issues.push(issue('INPUT_INVALID_HOSTNAME', 'Hostname is not a valid public DNS hostname.', 'Use a fully qualified hostname such as tunnel.example.com, without a scheme, path, wildcard, or IP address.', 'hostname'));
   }
   const root = path.resolve(input.projectRoot ?? process.cwd());

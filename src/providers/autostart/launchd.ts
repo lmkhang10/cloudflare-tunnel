@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import type { AutostartBackend, AutostartSpec, AutostartStatus, Runner } from './index.js';
 
@@ -52,20 +53,34 @@ export function programArguments(plist: string): string[] {
 export class LaunchdAutostart implements AutostartBackend {
   readonly file: string;
   private readonly domain: string;
+  private readonly label: string;
   private readonly run: Runner;
 
   constructor(options: { home: string; uid: number; run: Runner; label?: string }) {
-    this.file = path.join(options.home, 'Library', 'LaunchAgents', `${options.label ?? LAUNCHD_LABEL}.plist`);
+    this.label = options.label ?? LAUNCHD_LABEL;
+    this.file = path.join(options.home, 'Library', 'LaunchAgents', `${this.label}.plist`);
     this.domain = `gui/${options.uid}`; this.run = options.run;
   }
 
-  private get target(): string { return `${this.domain}/${LAUNCHD_LABEL}`; }
+  private get target(): string { return `${this.domain}/${this.label}`; }
+
+  private async isLoaded(): Promise<boolean> {
+    return (await this.run('launchctl', ['print', this.target])).exitCode === 0;
+  }
+
+  private async unload(): Promise<void> {
+    const result = await this.run('launchctl', ['bootout', this.target]);
+    // An unloaded job also produces a nonzero bootout result.
+    if (result.exitCode !== 0 && await this.isLoaded()) {
+      throw new Error(`launchctl could not unload the background service: ${(result.stderr || result.stdout).trim() || `exit ${result.exitCode}`}`);
+    }
+  }
 
   async status(): Promise<AutostartStatus> {
     if (!existsSync(this.file)) return { supported: true, enabled: false, loaded: false, stale: false, detail: 'Launch at login is off.', file: this.file };
     const [nodePath, cliPath] = programArguments(readFileSync(this.file, 'utf8'));
     const missing = [nodePath, cliPath].filter(item => !item || !existsSync(item));
-    const loaded = (await this.run('launchctl', ['print', this.target])).exitCode === 0;
+    const loaded = await this.isLoaded();
     const stale = missing.length > 0;
     const detail = stale ? `Launch at login points to a missing ${missing.map(item => item ? path.basename(item) : 'path').join(' and ')}. Repair it to use the current installation.`
       : loaded ? 'Launch at login is on. The background service is registered with launchd.' : 'Launch at login is on and will start at next login.';
@@ -73,11 +88,22 @@ export class LaunchdAutostart implements AutostartBackend {
   }
 
   async enable(spec: AutostartSpec): Promise<AutostartStatus> {
-    mkdirSync(path.dirname(this.file), { recursive: true });
+    const plist = renderLaunchAgentPlist(spec, this.label);
+    const unchanged = existsSync(this.file) && readFileSync(this.file, 'utf8') === plist;
+    if (unchanged) {
+      const status = await this.status();
+      if (status.loaded) return status;
+    }
     mkdirSync(spec.logDir, { recursive: true, mode: 0o700 });
-    const temporary = `${this.file}.tmp`;
-    writeFileSync(temporary, renderLaunchAgentPlist(spec), { mode: 0o644 }); renameSync(temporary, this.file);
-    await this.run('launchctl', ['bootout', this.target]);
+    if (!unchanged) {
+      mkdirSync(path.dirname(this.file), { recursive: true });
+      const temporary = `${this.file}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temporary, plist, { mode: 0o644 });
+        await this.unload();
+        renameSync(temporary, this.file);
+      } finally { rmSync(temporary, { force: true }); }
+    }
     const result = await this.run('launchctl', ['bootstrap', this.domain, this.file]);
     if (result.exitCode !== 0) throw new Error(`launchctl could not register the background service: ${(result.stderr || result.stdout).trim() || `exit ${result.exitCode}`}`);
     return this.status();
@@ -85,14 +111,14 @@ export class LaunchdAutostart implements AutostartBackend {
 
   async disable(): Promise<AutostartStatus> {
     // bootout also stops a launchd-managed daemon; the daemon stops its connectors on SIGTERM.
-    await this.run('launchctl', ['bootout', this.target]);
+    await this.unload();
     rmSync(this.file, { force: true });
     return this.status();
   }
 
   async kickstart(): Promise<boolean> {
     if (!existsSync(this.file)) return false;
-    if ((await this.run('launchctl', ['print', this.target])).exitCode !== 0) {
+    if (!await this.isLoaded()) {
       if ((await this.run('launchctl', ['bootstrap', this.domain, this.file])).exitCode !== 0) return false;
     }
     return (await this.run('launchctl', ['kickstart', this.target])).exitCode === 0;

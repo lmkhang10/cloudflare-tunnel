@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runCommand } from '../providers/command-runner.js';
 import { desktopMainPath, ELECTRON_VERSION } from './runtime.js';
@@ -37,8 +37,32 @@ export async function installAppBundle(options: { electronBinary: string; config
   const source = options.electronBinary.slice(0, options.electronBinary.indexOf('.app/') + 4);
   if (!source.endsWith('.app')) throw new Error('The desktop runtime is not a macOS app bundle.');
   mkdirSync(path.dirname(target), { recursive: true });
-  rmSync(target, { recursive: true, force: true });
+  const work = mkdtempSync(path.join(path.dirname(target), '.cftunnel-bundle-'));
+  const staged = path.join(work, path.basename(target));
+  const previous = path.join(work, 'previous.app');
+  let keepBackup = false;
+  try {
+    await prepareAppBundle(source, staged, options.config, run);
+    if (existsSync(target)) renameSync(target, previous);
+    try { renameSync(staged, target); }
+    catch (error) {
+      if (existsSync(previous)) {
+        keepBackup = true;
+        renameSync(previous, target);
+        keepBackup = false;
+      }
+      throw error;
+    }
+  } finally {
+    if (!keepBackup) rmSync(work, { recursive: true, force: true });
+  }
+  await run('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', target]);
+  return target;
+}
+
+async function prepareAppBundle(source: string, target: string, bundleConfig: Omit<BundleConfig, 'main' | 'electron'>, run: Runner): Promise<void> {
   if ((await run('cp', ['-cR', source, target])).exitCode !== 0) {
+    rmSync(target, { recursive: true, force: true });
     const copied = await run('cp', ['-R', source, target]);
     if (copied.exitCode !== 0) throw new Error(`Could not create ${target}: ${copied.stderr.trim()}`);
   }
@@ -48,14 +72,15 @@ export async function installAppBundle(options: { electronBinary: string; config
     const result = await run('plutil', ['-replace', key, '-string', value, plist]);
     if (result.exitCode !== 0) throw new Error(`Could not update the app's Info.plist (${key}): ${result.stderr.trim()}`);
   }
-  await writeIcns(path.join(contents, 'Resources', 'AppIcon.icns'), run);
+  const icon = await run('sips', ['-s', 'format', 'icns', logoPath(), '--out', path.join(contents, 'Resources', 'AppIcon.icns')]);
+  if (icon.exitCode !== 0) throw new Error(`Could not build the app icon: ${icon.stderr.trim()}`);
 
   // Electron loads Resources/app before its default app; this tiny app sets the environment and loads the real main.
   const appDir = path.join(contents, 'Resources', 'app');
   mkdirSync(appDir, { recursive: true });
-  const config: BundleConfig = { ...options.config, electron: ELECTRON_VERSION, main: desktopMainPath() };
+  const config: BundleConfig = { ...bundleConfig, electron: ELECTRON_VERSION, main: desktopMainPath() };
   writeFileSync(path.join(appDir, 'config.json'), JSON.stringify(config, null, 2));
-  writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cloudflare-tunnel-kit-desktop', productName: APP_NAME, version: options.config.version, type: 'module', main: 'main.js' }, null, 2));
+  writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cloudflare-tunnel-kit-desktop', productName: APP_NAME, version: bundleConfig.version, type: 'module', main: 'main.js' }, null, 2));
   writeFileSync(path.join(appDir, 'main.js'), [
     "import { readFileSync } from 'node:fs';",
     "import { pathToFileURL } from 'node:url';",
@@ -70,22 +95,4 @@ export async function installAppBundle(options: { electronBinary: string; config
   // Editing Info.plist invalidates Electron's signature; an ad-hoc signature lets macOS launch the local copy.
   const signed = await run('codesign', ['--force', '--deep', '--sign', '-', target]);
   if (signed.exitCode !== 0) throw new Error(`Could not sign ${target}: ${signed.stderr.trim()}`);
-  await run('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister', ['-f', target]);
-  return target;
-}
-
-async function writeIcns(destination: string, run: Runner): Promise<void> {
-  const work = mkdtempSync(path.join(os.tmpdir(), 'cftunnel-icon-'));
-  try {
-    const iconset = path.join(work, 'AppIcon.iconset'); mkdirSync(iconset);
-    for (const size of [16, 32, 128, 256, 512]) {
-      for (const scale of [1, 2]) {
-        const pixels = size * scale; const name = `icon_${size}x${size}${scale === 2 ? '@2x' : ''}.png`;
-        const resized = await run('sips', ['-z', String(pixels), String(pixels), logoPath(), '--out', path.join(iconset, name)]);
-        if (resized.exitCode !== 0) throw new Error(`Could not render the app icon: ${resized.stderr.trim()}`);
-      }
-    }
-    const built = await run('iconutil', ['-c', 'icns', iconset, '-o', destination]);
-    if (built.exitCode !== 0) throw new Error(`Could not build the app icon: ${built.stderr.trim()}`);
-  } finally { rmSync(work, { recursive: true, force: true }); }
 }

@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
+import path from 'node:path';
 import type { TunnelPlan } from '../core/types.js';
 
 export function formatWizardSummary(plan: Pick<TunnelPlan, 'valid'|'summary'|'issues'|'argv'|'confirmations'>): string {
@@ -36,12 +37,13 @@ export async function runWizard(service: any, initialMode?: 'quick' | 'named'): 
     if (!mode) {
       console.log(mainMenu());
       const choice = (await rl.question('\nChoose [1-4]: ')).trim();
-      if (choice === '3') return openSaved(service, rl);
+      if (choice === '3') return await openSaved(service, rl);
       if (choice === '4') return printDoctor(await service.doctor());
+      if (choice !== '1' && choice !== '2') { console.log('Invalid choice.'); process.exitCode = 2; return; }
       mode = choice === '2' ? 'named' : 'quick';
     }
     const displayName = (await rl.question('Project name: ')).trim() || 'Local project';
-    const projectPath = (await rl.question(`Project folder (${process.cwd()}): `)).trim() || process.cwd();
+    const projectPath = path.resolve((await rl.question(`Project folder (${process.cwd()}): `)).trim() || '.');
     const localUrl = (await rl.question('Local application URL (http://127.0.0.1:8000): ')).trim() || 'http://127.0.0.1:8000';
     const profileInput = (await rl.question('Project type [custom/laravel] (custom): ')).trim() || 'custom';
     const input: any = { displayName, projectPath, localUrl, profile: profileInput === 'laravel' ? 'laravel' : 'custom' };
@@ -55,7 +57,7 @@ export async function runWizard(service: any, initialMode?: 'quick' | 'named'): 
     const answer = (await rl.question('\nConfirm and run? [y/N]: ')).trim().toLowerCase();
     if (!['y', 'yes'].includes(answer)) { console.log('Cancelled. No changes were made.'); return; }
     console.log('\nRunning validated workflow...');
-    console.log(JSON.stringify(await service.execute(plan.id, plan.confirmations), null, 2));
+    printResult(await service.execute(plan.id, plan.confirmations));
   } finally { rl.close(); }
 }
 
@@ -66,9 +68,14 @@ async function openSaved(service: any, rl: any): Promise<void> {
   const selected = Number((await rl.question('Choose a project: ')).trim()) - 1;
   const project = projects[selected]; if (!project) { console.log('Invalid project selection.'); return; }
   const action = (await rl.question('Action [start/stop/retry/status] (status): ')).trim() || 'status';
-  if (action === 'status') console.log(JSON.stringify(await service.getProject(project.id), null, 2));
-  else if (['start', 'stop', 'retry'].includes(action)) console.log(JSON.stringify(await service[action](project.id), null, 2));
+  if (action === 'status') printResult(await service.getProject(project.id));
+  else if (['start', 'stop', 'retry'].includes(action)) printResult(await service[action](project.id));
   else console.log('Unknown action.');
+}
+
+function printResult(result: any): void {
+  if (result?.state === 'failed') process.exitCode = 1;
+  console.log(JSON.stringify(result ?? { ok: true }, null, 2));
 }
 
 function printDoctor(report: any): void {

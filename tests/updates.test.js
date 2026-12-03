@@ -53,6 +53,16 @@ test('installs globally and verifies the new CLI before reporting success', asyn
   await h.dispose();
 });
 
+test('allows only one install when requests arrive together', async t => {
+  const h = await harness();
+  t.after(h.dispose);
+  await h.service.check();
+  const [first, second] = await Promise.allSettled([h.service.install(), h.service.install()]);
+  assert.deepEqual(first, { status: 'fulfilled', value: { version: '0.2.0' } });
+  assert.equal(second.status, 'rejected');
+  assert.match(second.reason.message, /already being installed/);
+  assert.equal(h.calls.filter(call => call[1] === 'install').length, 1);
+});
 test('refuses local installs and reports install or verification failures', async () => {
   const local = await harness({ global: false });
   await local.service.check();

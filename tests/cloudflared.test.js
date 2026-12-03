@@ -97,3 +97,12 @@ test('explains a missing cloudflared binary', async () => {
   assert.equal(result.error.code, 'CLOUDFLARED_NOT_FOUND');
   assert.match(result.error.remediationSteps[0], /brew install cloudflared/);
 });
+
+test('handles an already-deleted tunnel separately from missing authentication', async () => {
+  const uuid = '11111111-1111-4111-8111-111111111111';
+  const adapter = stderr => new CloudflaredAdapter({ executable: process.execPath, baseArgs: ['-e', `console.error(${JSON.stringify(stderr)}); process.exit(1)`, '--'] });
+  assert.deepEqual(await adapter(`Tunnel ${uuid} has already been deleted`).deleteTunnel(uuid), { ok: true, value: { deleted: true, alreadyGone: true } });
+  assert.deepEqual(await adapter(`Can't get tunnel information. Please check tunnel id: ${uuid}: not found`).deleteTunnel(uuid), { ok: true, value: { deleted: true, alreadyGone: true } });
+  const missingCert = await adapter('Origin certificate path not found').deleteTunnel(uuid);
+  assert.equal(missingCert.error?.code, 'AUTH_REQUIRED');
+});

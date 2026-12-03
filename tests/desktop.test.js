@@ -3,13 +3,32 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ELECTRON_VERSION, cloudIconPng, runtimeStatus } from '../dist/index.js';
+import { ELECTRON_VERSION, cloudIconPng, launchTray, runtimeStatus } from '../dist/index.js';
 
 test('draws distinct PNG template icons for idle and running', () => {
   const idle = cloudIconPng(32); const running = cloudIconPng(32, { filled: true });
   assert.deepEqual([...idle.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   assert.equal(idle.readUInt32BE(16), 32);
   assert.notDeepEqual(idle, running);
+});
+
+test('reports a desktop process spawn failure to the caller', async t => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-tray-spawn-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  await assert.rejects(
+    async () => launchTray({ binary: path.join(dataDir, 'missing'), dataDir, nodePath: process.execPath, cliPath: 'unused' }),
+    { code: 'ENOENT' },
+  );
+});
+
+test('reports a desktop process that aborts during launch', async t => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-tray-exit-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const failingExecutable = process.platform === 'win32' ? process.execPath : '/usr/bin/false';
+  await assert.rejects(
+    launchTray({ binary: failingExecutable, appBinary: failingExecutable, dataDir, nodePath: process.execPath, cliPath: 'unused' }),
+    /The menu bar app exited during launch/,
+  );
 });
 
 test('reports the desktop runtime as missing, outdated, or current', async () => {
@@ -42,7 +61,7 @@ test('builds a Dock-ready app bundle that records how to reach the CLI', async (
   const config = { version: '9.9.9', nodePath: '/bin/node', cliPath: '/lib/cli/main.js', dataDir: '/data' };
   await installAppBundle({ electronBinary: '/runtime/dist/Electron.app/Contents/MacOS/Electron', config, target, run });
   assert.deepEqual(calls[0], ['cp', '-cR']);
-  assert.ok(calls.some(call => call[0] === 'plutil') && calls.some(call => call[0] === 'iconutil') && calls.some(call => call[0] === 'codesign'));
+  assert.ok(calls.some(call => call[0] === 'plutil') && calls.some(call => call[0] === 'sips' && call[1] === '-s') && calls.some(call => call[0] === 'codesign'));
   assert.equal(readBundleConfig(target).cliPath, '/lib/cli/main.js');
   assert.match(await readFile(path.join(target, 'Contents', 'Resources', 'app', 'main.js'), 'utf8'), /CLOUDFLARE_TUNNEL_KIT_DATA_DIR \?\?= config\.dataDir/);
   assert.equal(bundleIsCurrent(config, target), true);
@@ -50,6 +69,26 @@ test('builds a Dock-ready app bundle that records how to reach the CLI', async (
   await rm(root, { recursive: true, force: true });
 });
 
+test('keeps the installed bundle if signing its replacement fails', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'cf-bundle-repair-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = path.join(root, 'Cloudflare Tunnel Kit.app');
+  const electronBinary = '/runtime/dist/Electron.app/Contents/MacOS/Electron';
+  const config = { version: '1.0.0', nodePath: '/bin/node', cliPath: '/lib/cli/main.js', dataDir: '/data' };
+  let failSigning = false;
+  const run = async (command, args) => {
+    if (command === 'cp') {
+      const binDir = path.join(args[2], 'Contents', 'MacOS');
+      await mkdir(binDir, { recursive: true });
+      await writeFile(path.join(binDir, 'Electron'), '');
+    }
+    return { exitCode: command === 'codesign' && failSigning ? 1 : 0, stdout: '', stderr: '' };
+  };
+  await installAppBundle({ electronBinary, config, target, run });
+  failSigning = true;
+  await assert.rejects(installAppBundle({ electronBinary, config: { ...config, version: '2.0.0' }, target, run }), /Could not sign/);
+  assert.equal(bundleIsCurrent(config, target), true);
+});
 test('serves the logo and favicon from the package assets', async () => {
   const server = createServer({});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

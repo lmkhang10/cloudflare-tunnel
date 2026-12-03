@@ -9,17 +9,17 @@ type Descriptor =
 export type SettingDefinition = Descriptor & { key: string; group: SettingGroup; label: string; hint?: string };
 
 export const settingDefinitions = [
-  { key: 'trayEnabled', group: 'general', type: 'boolean', default: true, label: 'Show the menu bar icon', hint: 'Start the tray app together with the background service when the desktop runtime is installed.' },
-  { key: 'openWindowOnLaunch', group: 'general', type: 'boolean', default: false, label: 'Open the window when the tray starts' },
+  { key: 'trayEnabled', group: 'general', type: 'boolean', default: true, label: 'Start the tray app with the service', hint: 'Applies after the background service restarts.' },
+  { key: 'openWindowOnLaunch', group: 'general', type: 'boolean', default: false, label: 'Open the dashboard when the tray starts automatically' },
   { key: 'showDockIcon', group: 'general', type: 'boolean', default: false, label: 'Always show the Dock icon (macOS)', hint: 'Off shows it only while the window is open. Keep the app in the Dock from ~/Applications/Cloudflare Tunnel Kit.app.' },
   { key: 'uiPort', group: 'general', type: 'integer', default: 0, min: 0, max: 65535, label: 'Local UI port', hint: '0 picks a free port. A fixed port keeps bookmarks stable. Applies after the service restarts.' },
-  { key: 'restoreTunnelsOnLaunch', group: 'tunnels', type: 'boolean', default: true, label: 'Start auto-start projects when the service launches' },
+  { key: 'restoreTunnelsOnLaunch', group: 'tunnels', type: 'boolean', default: true, label: 'Start projects marked Auto-start', hint: 'Choose which projects to start using Auto-start on each project row.' },
   { key: 'autoRestartOnCrash', group: 'tunnels', type: 'boolean', default: true, label: 'Restart a connector that exits unexpectedly' },
   { key: 'maxRestartAttempts', group: 'tunnels', type: 'integer', default: 5, min: 1, max: 50, label: 'Restart attempts before giving up' },
-  { key: 'cloudflaredPath', group: 'cloudflared', type: 'string', default: '', maxLength: 1024, label: 'cloudflared executable', hint: 'Leave empty to find cloudflared on PATH.' },
+  { key: 'cloudflaredPath', group: 'cloudflared', type: 'string', default: '', maxLength: 1024, label: 'cloudflared executable', hint: 'Leave empty to locate cloudflared automatically.' },
   { key: 'protocol', group: 'cloudflared', type: 'enum', default: 'auto', values: ['auto', 'quic', 'http2'], label: 'Edge protocol', hint: 'Use http2 on networks that block UDP.' },
-  { key: 'noAutoupdate', group: 'cloudflared', type: 'boolean', default: true, label: 'Disable cloudflared self-update while managed', hint: 'Prevents cloudflared from restarting itself outside the supervisor.' },
-  { key: 'logLevel', group: 'cloudflared', type: 'enum', default: 'info', values: ['debug', 'info', 'warn', 'error', 'fatal'], label: 'Connector log level' },
+  { key: 'noAutoupdate', group: 'cloudflared', type: 'boolean', default: true, label: 'Prevent cloudflared from updating itself', hint: 'Keeps cloudflared from restarting outside the toolkit.' },
+  { key: 'logLevel', group: 'cloudflared', type: 'enum', default: 'info', values: ['debug', 'info', 'warn', 'error', 'fatal'], label: 'Custom-domain log level' },
   { key: 'notifyOnDisconnect', group: 'notifications', type: 'boolean', default: true, label: 'Notify when a connector stops unexpectedly' },
   { key: 'notifyOnQuickUrl', group: 'notifications', type: 'boolean', default: true, label: 'Notify when a Quick Tunnel receives a new URL' },
   { key: 'checkForUpdates', group: 'updates', type: 'boolean', default: true, label: 'Check for updates automatically', hint: 'Reads the public npm registry and GitHub releases. Nothing about this machine is sent.' },

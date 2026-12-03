@@ -1,14 +1,65 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createServer as httpServer } from 'node:http';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connectDaemon, findDaemon, openStateDatabase, readDaemonInfo, remoteService, runDaemon, StateStore, writeDaemonInfo } from '../dist/index.js';
+import { connectDaemon, findDaemon, openStateDatabase, readDaemonInfo, remoteService, runDaemon, spawnDaemon, StateStore, writeDaemonInfo } from '../dist/index.js';
 
 const fixture = fileURLToPath(new URL('./helpers/fake-cloudflared.js', import.meta.url));
+const cli = fileURLToPath(new URL('../dist/cli/main.js', import.meta.url));
+
+test('rejects immediately when the daemon process cannot be spawned', async t => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-daemon-spawn-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  await assert.rejects(spawnDaemon({ nodePath: path.join(dataDir, 'missing'), cliPath: cli, dataDir, timeoutMs: 250 }), { code: 'ENOENT' });
+});
+
+test('concurrent daemon launches have one owner, and a crash releases that ownership', async t => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-daemon-owner-'));
+  openStateDatabase(path.join(dataDir, 'state.db')).close();
+  const env = { ...process.env, CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir };
+  const children = [];
+  const start = () => {
+    const child = spawn(process.execPath, [cli, 'daemon', 'run', '--no-tray'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    const entry = { child, closed: once(child, 'close'), stderr: '' };
+    child.stderr.setEncoding('utf8').on('data', chunk => { entry.stderr += chunk; });
+    children.push(entry);
+    return entry;
+  };
+  t.after(async () => {
+    for (const { child } of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await Promise.all(children.map(entry => entry.closed));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  async function waitForOwner(previousPid) {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const daemon = await findDaemon(dataDir);
+      if (daemon && daemon.pid !== previousPid) return daemon;
+      if (children.every(({ child }) => child.exitCode !== null || child.signalCode !== null)) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail(`Expected a running daemon. ${children.map(entry => entry.stderr).filter(Boolean).join('\n')}`);
+  }
+  start(); start(); start();
+  const daemon = await waitForOwner();
+  const owner = children.find(({ child }) => child.pid === daemon.pid);
+  const duplicates = children.filter(entry => entry !== owner);
+  const results = await Promise.race([
+    Promise.all(duplicates.map(entry => entry.closed)),
+    new Promise(resolve => setTimeout(resolve, 2000, []).unref()),
+  ]);
+  assert.deepEqual(results, [[0, null], [0, null]]);
+  owner.child.kill('SIGKILL');
+  await owner.closed;
+  start();
+  assert.notEqual((await waitForOwner(daemon.pid)).pid, daemon.pid);
+});
 
 test('ignores a stale daemon record whose process is gone', async () => {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-lock-'));

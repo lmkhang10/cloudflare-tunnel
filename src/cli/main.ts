@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
+import path from 'node:path';
 import { createServer } from '../ui/server.js';
 import { launchBrowser } from '../providers/browser.js';
 import { createTunnelKitService } from '../app/service.js';
@@ -11,7 +12,7 @@ import { chooseLauncher, runWizard } from './wizard.js';
 import { connectDaemon, remoteService, spawnDaemon, type DaemonClient } from '../daemon/client.js';
 import { pidAlive } from '../daemon/lock.js';
 import { installRuntime, launchTray, runtimeStatus, ELECTRON_VERSION } from '../desktop/runtime.js';
-import { appBundleBinary, appBundlePath, bundleIsCurrent, installAppBundle } from '../desktop/bundle.js';
+import { appBundleBinary, bundleIsCurrent, installAppBundle } from '../desktop/bundle.js';
 import { createAutostartBackend } from '../providers/autostart/index.js';
 import { withSystemResolver } from '../providers/executables.js';
 
@@ -24,6 +25,10 @@ const dataDir = resolveDataDir(); const paths = appPathsFor(dataDir);
 const value = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
 const flag = (name: string) => args.includes(name);
 const print = (result: unknown) => console.log(JSON.stringify(result, null, 2));
+function printWorkflowResult(result: any): void {
+  if (result?.state === 'failed') process.exitCode = 1;
+  print(result ?? { ok: true });
+}
 
 function help() { console.log(`cloudflare-tunnel-kit ${packageVersion}
 
@@ -69,7 +74,7 @@ const localService = () => createTunnelKitService({ dataDir, version: packageVer
 /** `tray: false` when this command opens the tray itself, so the service does not open a second one. */
 async function ensureDaemon(options: { tray?: boolean } = {}): Promise<DaemonClient> {
   const running = await connectDaemon(dataDir); if (running) return running;
-  console.log('Starting the Cloudflare Tunnel Kit background service...');
+  if (!flag('--json')) console.log('Starting the Cloudflare Tunnel Kit background service...');
   const port = resolveUiPort();
   const autostart = createAutostartBackend();
   if (port === undefined && (await autostart.status()).enabled && await autostart.kickstart()) {
@@ -95,23 +100,33 @@ async function openUi(options: { browser?: boolean } = {}) {
   const client = await ensureDaemon({ tray: browser || flag('--no-open') || !runtime.installed });
   console.log(`Cloudflare Tunnel Kit v${client.info.version} running in the background at ${client.info.url}`);
   if (!browser && !flag('--no-open') && runtime.installed && runtime.binary) {
-    launchTray({ binary: runtime.binary, appBinary: macApp(), dataDir, nodePath, cliPath, openWindow: true });
-    console.log('Opened the Cloudflare Tunnel Kit window. Use the menu bar icon to reopen it.');
-    return;
+    try {
+      await launchDesktop(runtime.binary, true);
+      console.log('Opened the Cloudflare Tunnel Kit window. Use the menu bar icon to reopen it.');
+      return;
+    } catch (error) { console.error(`Could not launch the app (${error instanceof Error ? error.message : String(error)}). Opening the browser dashboard.`); }
   }
   if (!runtime.installed) console.log('Tip: run `cftunnel tray` once to get a menu bar icon and a native settings window.');
   if (!flag('--no-open')) console.log((await launchBrowser(client.info.url)).message);
 }
 
-const macApp = () => process.platform === 'darwin' ? appBundleBinary() : undefined;
+const bundleConfig = { version: packageVersion, nodePath, cliPath, dataDir };
+
+async function launchDesktop(binary: string, openWindow: boolean): Promise<void> {
+  const options = { binary, dataDir, nodePath, cliPath, openWindow };
+  if (process.platform === 'darwin' && bundleIsCurrent(bundleConfig)) {
+    try { await launchTray({ ...options, appBinary: appBundleBinary() }); return; }
+    catch { /* Retry with the downloaded runtime. */ }
+  }
+  await launchTray(options);
+}
 
 /** Keeps ~/Applications/Cloudflare Tunnel Kit.app in sync with this CLI so it can be kept in the Dock. */
 async function ensureMacApp(binary: string, force = false): Promise<void> {
   if (process.platform !== 'darwin') return;
-  const config = { version: packageVersion, nodePath, cliPath, dataDir };
-  if (!force && bundleIsCurrent(config)) return;
+  if (!force && bundleIsCurrent(bundleConfig)) return;
   try {
-    const target = await installAppBundle({ electronBinary: binary, config });
+    const target = await installAppBundle({ electronBinary: binary, config: bundleConfig });
     console.log(`Installed ${target}. Open it from Launchpad or Spotlight; while it runs, right-click its Dock icon → Options → Keep in Dock.`);
   } catch (error) { console.log(`Could not create the macOS app (${error instanceof Error ? error.message : String(error)}). The menu bar app still works.`); }
 }
@@ -127,7 +142,7 @@ async function tray() {
   await ensureMacApp(runtime.binary!, flag('--reinstall-app'));
   await ensureDaemon({ tray: false });
   const delay = Number(value('--delay') ?? 0); if (delay > 0) await new Promise(resolve => setTimeout(resolve, Math.min(delay, 30_000)));
-  launchTray({ binary: runtime.binary!, appBinary: macApp(), dataDir, nodePath, cliPath, openWindow: !flag('--background') });
+  await launchDesktop(runtime.binary!, !flag('--background'));
   console.log('Cloudflare Tunnel Kit is in the menu bar. Closing the window keeps tunnels running.');
 }
 
@@ -199,7 +214,12 @@ async function account(sub = 'list') {
 async function settings(sub = 'get') {
   const service = localService();
   try {
-    if (sub === 'get') { const values = service.getSettings() as Record<string, unknown>; return args[2] ? print(values[args[2]]) : print(values); }
+    if (sub === 'get') {
+      const values = service.getSettings() as Record<string, unknown>;
+      const key = args[2];
+      if (key && !Object.hasOwn(values, key)) throw new Error(`Unknown setting "${key}". Run cftunnel settings get to list settings.`);
+      return print(key ? values[key] : values);
+    }
     if (sub === 'set') { if (!args[2] || args[3] === undefined) throw new Error('Usage: cftunnel settings set KEY VALUE'); return print(service.updateSettings({ [args[2]]: args[3] }).values); }
     throw new Error(`Unknown settings command "${sub}". Use get or set.`);
   } finally { service.close(); }
@@ -236,7 +256,10 @@ async function dnsCommand(action?: string) {
   const service = running ? remoteService(running) : localService();
   try {
     if (action === 'check') { const projectId = value('--project'); if (!projectId) throw new Error('Choose a project with --project ID.'); return print(await service.checkProjectDns(projectId)); }
-    if (action === 'flush') { if (process.platform === 'darwin') console.log('macOS asks for your password to clear the DNS cache.'); return print(await service.flushDnsCache()); }
+    if (action === 'flush') {
+      if (process.platform === 'darwin' && !flag('--json')) console.log('macOS asks for your password to clear the DNS cache.');
+      return print(await service.flushDnsCache());
+    }
     console.log('Usage: cftunnel dns check --project ID | cftunnel dns flush'); process.exitCode = 2;
   } finally { service.close(); }
 }
@@ -261,26 +284,46 @@ async function main() {
   if (command === 'quick' || command === 'create') {
     const mode = command === 'quick' ? 'quick' : 'named';
     const localUrl = value('--url'); const tunnelName = value('--name'); const hostname = value('--hostname');
-    if (!localUrl || (mode === 'named' && (!tunnelName || !hostname))) { if (!stdin.isTTY) interactiveRequired(); return runWizard(await background(), mode); }
-    const input = { projectPath: value('--path') ?? process.cwd(), displayName: value('--project-name'), profile: value('--profile') === 'laravel' ? 'laravel' : 'custom', localUrl, tunnelName, hostname, accountId: value('--account') };
-    if (flag('--dry-run')) { const service = localService(); const plan = mode === 'quick' ? await service.prepareQuick(input) : await service.prepareNamed(input); print(plan); service.close(); return; }
-    if (!flag('--yes')) { if (!stdin.isTTY) interactiveRequired(); return runWizard(await background(), mode); }
-    const service = flag('--foreground') ? localService() : await background();
-    const plan = mode === 'quick' ? await service.prepareQuick(input) : await service.prepareNamed(input);
-    return print(await service.execute(plan.id, plan.confirmations));
+    const profile = value('--profile') ?? 'custom';
+    if (profile !== 'custom' && profile !== 'laravel') throw new Error('Choose --profile custom or laravel.');
+    const dryRun = flag('--dry-run');
+    if (!localUrl || (mode === 'named' && (!tunnelName || !hostname))) {
+      if (dryRun || flag('--yes')) throw new Error(mode === 'quick' ? 'Pass --url URL.' : 'Pass --url URL, --name NAME, and --hostname HOST.');
+      if (!stdin.isTTY) interactiveRequired();
+      return runWizard(flag('--foreground') ? localService() : await background(), mode);
+    }
+    if (!dryRun && !flag('--yes') && !stdin.isTTY) interactiveRequired();
+    const input = { projectPath: path.resolve(value('--path') ?? '.'), displayName: value('--project-name'), profile, localUrl, tunnelName, hostname, accountId: value('--account') };
+    const service = dryRun || flag('--foreground') ? localService() : await background();
+    try {
+      const plan = mode === 'quick' ? await service.prepareQuick(input) : await service.prepareNamed(input);
+      if (dryRun) return print(plan);
+      if (!flag('--yes')) {
+        console.log('Review changes:');
+        for (const effect of plan.effects) console.log(`  - ${effect}`);
+        if (!await confirm('Confirm and run?')) return;
+      }
+      return printWorkflowResult(await service.execute(plan.id, plan.confirmations));
+    } finally {
+      // A foreground connector may still record its exit in the database.
+      if (dryRun || !flag('--foreground')) service.close();
+    }
   }
   if (['start', 'stop', 'restart', 'status', 'retry'].includes(command)) {
     const projectId = value('--project');
     const running = await connectDaemon(dataDir);
     if (!projectId) { if (!stdin.isTTY) interactiveRequired(); return runWizard(running ? remoteService(running) : await background()); }
     const service = running ? remoteService(running) : ['status', 'stop'].includes(command) ? localService() : await background();
-    const result = command === 'status' ? await service.getProject(projectId)
-      : command === 'start' ? await service.start(projectId)
-      : command === 'stop' ? await service.stop(projectId)
-      : command === 'restart' ? await service.restart(projectId)
-      : flag('--replace-dns') ? await service.replaceDns(projectId)
-      : await service.retry(projectId);
-    print(result ?? { ok: true }); service.close(); return;
+    try {
+      const result = command === 'status' ? await service.getProject(projectId)
+        : command === 'start' ? await service.start(projectId)
+        : command === 'stop' ? await service.stop(projectId)
+        : command === 'restart' ? await service.restart(projectId)
+        : flag('--replace-dns') ? await service.replaceDns(projectId)
+        : await service.retry(projectId);
+      printWorkflowResult(result);
+    } finally { service.close(); }
+    return;
   }
   help(); process.exitCode = 2;
 }

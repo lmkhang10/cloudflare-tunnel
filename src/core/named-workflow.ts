@@ -5,7 +5,7 @@ import { checkOrigin, type OriginCheckResult } from './origin-check.js';
 import { validateTunnelConfig } from './validation.js';
 import { readCredentialsTunnelId } from '../providers/origin-cert.js';
 import { WorkflowRunner } from './workflow.js';
-import type { StateStore, SavedTunnel } from '../persistence/store.js';
+import type { StateStore } from '../persistence/store.js';
 import type { ProcessSupervisor } from '../providers/process-supervisor.js';
 import type { DnsCleanupPort, DnsCleanupResult } from '../providers/cloudflare-dns.js';
 
@@ -16,6 +16,8 @@ export interface CloudflarePort {
 }
 
 type NamedInput = { projectPath: string; displayName?: string; profile: Profile; localUrl: string; tunnelName: string; hostname: string; accountId?: string; replaceDns?: boolean; replaceTunnel?: boolean };
+
+const activeConnectorError = { code: 'CONNECTOR_ALREADY_RUNNING', reason: 'A custom-domain connector is already running for this project.', fix: 'Stop or restart the project instead of starting it again.' };
 
 export class NamedTunnelWorkflow {
   private readonly store: StateStore; private readonly cloudflareFor: (accountId?: string) => CloudflarePort; private readonly supervisor: ProcessSupervisor;
@@ -42,27 +44,44 @@ export class NamedTunnelWorkflow {
   async run(input: NamedInput): Promise<any> {
     const validation = validateTunnelConfig({ profile: input.profile, operation: 'create', localUrl: input.localUrl, tunnelName: input.tunnelName, hostname: input.hostname, projectRoot: input.projectPath });
     if (!validation.ok) return { state: 'failed', error: validation.issues[0], issues: validation.issues };
-    const project = this.store.saveProject({ displayName: input.displayName ?? path.basename(input.projectPath), path: path.resolve(input.projectPath), profile: input.profile });
+    const projectPath = path.resolve(input.projectPath);
+    const saved = this.store.listProjects().find(project => project.path === projectPath);
+    if (saved) {
+      const tunnel = this.store.getTunnelForProject(saved.id);
+      if (tunnel?.kind === 'quick') {
+        const error = { code: 'PROJECT_TUNNEL_KIND_CONFLICT', reason: 'This folder already has a saved Quick Tunnel project.', fix: 'Choose a different project folder or manage the existing project.' };
+        return { state: 'failed', projectId: saved.id, error };
+      }
+      if (this.connectorIsActive(tunnel?.uuid)) return { state: 'failed', projectId: saved.id, error: activeConnectorError };
+    }
+    const project = this.store.saveProject({ displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile });
     return this.execute(project.id, input);
   }
 
   async retry(projectId: string, options: { replaceDns?: boolean; replaceTunnel?: boolean } = {}): Promise<any> {
     const project = this.store.getProject(projectId); const tunnel = this.store.getTunnelForProject(projectId);
     if (!tunnel?.name || !tunnel.hostname || !tunnel.localUrl) throw new Error('This custom-domain setup never finished, so there is no tunnel to start. Remove the project and create it again from New tunnel → Custom domain.');
+    if (this.connectorIsActive(tunnel.uuid)) return { state: 'failed', projectId, error: activeConnectorError };
     return this.execute(projectId, { projectPath: project.path, displayName: project.displayName, profile: project.profile, localUrl: tunnel.localUrl, tunnelName: tunnel.name, hostname: tunnel.hostname, accountId: tunnel.accountId, replaceDns: options.replaceDns, replaceTunnel: options.replaceTunnel });
+  }
+
+  private connectorIsActive(tunnelUuid?: string): boolean {
+    return !!tunnelUuid && ['starting', 'running', 'stopping'].includes(this.supervisor.status(`named:${tunnelUuid}`).state);
   }
 
   private async execute(projectId: string, input: NamedInput): Promise<any> {
     const run = this.store.createWorkflow({ projectId, kind: 'named' }); const runner = new WorkflowRunner(this.store, run.id);
     const validation = validateTunnelConfig({ profile: input.profile, operation: 'create', localUrl: input.localUrl, tunnelName: input.tunnelName, hostname: input.hostname, projectRoot: input.projectPath });
     if (!validation.ok) { runner.fail('input', validation.issues); return { state: 'failed', projectId, runId: run.id, error: validation.issues[0] }; }
+    input = { ...input, hostname: validation.normalized?.hostname ?? input.hostname };
+    let tunnel = this.store.getTunnelForProject(projectId);
+    // An existing tunnel stays in its account. Save unfinished settings before the first external check so Retry can use them.
+    const accountId = tunnel?.uuid ? tunnel.accountId : input.accountId;
+    if (!tunnel?.uuid) tunnel = this.store.saveTunnel({ ...tunnel, projectId, kind: 'named', name: input.tunnelName, hostname: input.hostname, localUrl: input.localUrl, accountId });
     await runner.step('input', async () => ({ value: validation.normalized, effects: ['Validated tunnel settings.'] }));
     const origin = await this.originCheck(input.localUrl);
     if (!origin.reachable) { runner.fail('origin', origin.error); return { state: 'failed', projectId, runId: run.id, error: origin.error }; }
     await runner.step('origin', async () => ({ state: origin.warning ? 'warning' : 'succeeded', value: origin, effects: ['Verified the local application.'] }));
-    const existing = this.store.getTunnelForProject(projectId);
-    // A tunnel that already exists stays in its account; the account only applies when a new tunnel is created.
-    const accountId = existing?.uuid ? existing.accountId : input.accountId;
     const cloudflare = this.cloudflareFor(accountId);
     const version = await cloudflare.version();
     if (!version.ok) { runner.fail('environment', version.error); return { state: 'failed', projectId, runId: run.id, error: version.error }; }
@@ -73,10 +92,7 @@ export class NamedTunnelWorkflow {
     if (!listed.ok) { runner.fail('account-access', listed.error); return { state: 'failed', projectId, runId: run.id, error: listed.error }; }
     await runner.step('account-access', async () => ({ value: { tunnelCount: listed.value.length }, effects: ['Verified Cloudflare account access.'] }));
 
-    let tunnel: SavedTunnel | undefined = existing;
-    if (!tunnel?.uuid) {
-      // Remember the requested settings before anything can fail, so Retry and Edit work on an unfinished setup.
-      tunnel = this.store.saveTunnel({ ...(tunnel ?? {}), projectId, kind: 'named', name: input.tunnelName, hostname: input.hostname, localUrl: input.localUrl, accountId });
+    if (!tunnel.uuid) {
       let conflict = listed.value.find((item: any) => item.name === input.tunnelName);
       // A leftover tunnel with this name (for example from a project removed earlier) is replaced only when the user asks.
       if (conflict && input.replaceTunnel && !this.store.listTunnels().some(item => item.uuid === conflict.uuid && item.projectId !== projectId)) {
@@ -128,14 +144,14 @@ export class NamedTunnelWorkflow {
     return { state: 'succeeded', projectId, runId: run.id, publicUrl, configPath: tunnel.configPath, sessionKey, tunnelUuid: tunnel.uuid };
   }
 
-  /** Deletes the DNS record (only if it points at this tunnel) and then the tunnel itself. Local records are left to the caller. */
+  /** Removes the tunnel before cleaning up its DNS record. Local records are left to the caller. */
   async removeResources(projectId: string): Promise<{ state: 'succeeded' | 'failed'; dns?: DnsCleanupResult; tunnelDeleted: boolean; error?: any }> {
     const tunnel = this.store.getTunnelForProject(projectId);
     if (!tunnel?.uuid) return { state: 'succeeded', tunnelDeleted: false };
-    const dns = tunnel.hostname ? await this.deleteDnsRecord(tunnel.accountId, tunnel.hostname, tunnel.uuid) : undefined;
     const cloudflare = this.cloudflareFor(tunnel.accountId);
     const removed = await cloudflare.deleteTunnel?.(tunnel.uuid);
-    if (!removed?.ok) return { state: 'failed', dns, tunnelDeleted: false, error: removed?.error ?? { code: 'TUNNEL_DELETE_UNAVAILABLE', reason: 'Deleting tunnels is not available.', fix: 'Delete the tunnel in the Cloudflare dashboard.' } };
+    if (!removed?.ok) return { state: 'failed', tunnelDeleted: false, error: removed?.error ?? { code: 'TUNNEL_DELETE_UNAVAILABLE', reason: 'Deleting tunnels is not available.', fix: 'Delete the tunnel in the Cloudflare dashboard.' } };
+    const dns = tunnel.hostname ? await this.deleteDnsRecord(tunnel.accountId, tunnel.hostname, tunnel.uuid) : undefined;
     if (tunnel.credentialsPath) await rm(tunnel.credentialsPath, { force: true });
     const configDir = tunnel.configPath ? path.dirname(tunnel.configPath) : undefined;
     if (configDir && path.dirname(configDir) === path.resolve(this.projectsDir)) await rm(configDir, { recursive: true, force: true });

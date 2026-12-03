@@ -85,9 +85,10 @@ Run `cftunnel help` for every option.
 | Message | Fix |
 |---|---|
 | The local service refused the connection | Start your local app at the URL shown on the project, then click **Start**. |
+| A newly assigned Quick Tunnel URL does not resolve | Wait a moment and try the URL again. If it still fails, restart the Quick Tunnel to request a new URL. |
 | The hostname already has a DNS record | Click **Replace DNS record** if the old record can go, or use another hostname. |
 | Cloudflare account not connected / login expired | **Settings → Accounts → Add account** or **Sign in again**. |
-| The tunnel runs but this computer cannot resolve the hostname | Your computer cached a "not found" answer from before the DNS record existed. Click **Clear DNS cache** on the project, or wait up to 30 minutes. Restart the browser if it still fails. |
+| Public DNS resolves the hostname but this computer does not | Your computer or network DNS may have cached an earlier answer. Click **Clear DNS cache** on the project, then check again in a few minutes. Restart the browser if it still fails there. |
 | Launch at login points to a missing node | You switched Node versions; click **Repair** in Settings or run `cftunnel autostart enable`. |
 
 `cftunnel daemon status` shows where the logs are kept.
@@ -96,7 +97,7 @@ Run `cftunnel help` for every option.
 
 - The dashboard and API only listen on `127.0.0.1` and reject requests for other hosts.
 - Certificates are stored per account with owner-only permissions; secrets are redacted from logs.
-- The only outbound requests besides Cloudflare are the optional daily update checks to npm and GitHub. No telemetry is sent.
+- If the system cannot resolve a custom hostname, the diagnostic may query Cloudflare or Google Public DNS for that hostname. The optional daily update check contacts npm and GitHub. No telemetry is sent.
 
 ## Development
 

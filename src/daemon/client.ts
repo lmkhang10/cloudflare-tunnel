@@ -41,10 +41,18 @@ export async function connectDaemon(dataDir: string): Promise<DaemonClient | und
   return info ? new DaemonClient(info) : undefined;
 }
 
+/** Waits for the operating system to start the detached child before reporting success. */
+export function spawnDetached(executable: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, args, { detached: true, stdio: 'ignore', env });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
+}
+
 /** Starts `cftunnel daemon run` detached from the terminal and waits until it answers. */
 export async function spawnDaemon(options: { nodePath: string; cliPath: string; dataDir: string; args?: string[]; env?: NodeJS.ProcessEnv; timeoutMs?: number }): Promise<DaemonClient> {
-  const child = spawn(options.nodePath, [options.cliPath, 'daemon', 'run', ...(options.args ?? [])], { detached: true, stdio: 'ignore', env: options.env ?? process.env });
-  child.unref();
+  await spawnDetached(options.nodePath, [options.cliPath, 'daemon', 'run', ...(options.args ?? [])], options.env);
   const deadline = Date.now() + (options.timeoutMs ?? 15_000);
   while (Date.now() < deadline) {
     const client = await connectDaemon(options.dataDir);

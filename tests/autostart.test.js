@@ -40,6 +40,52 @@ test('enables, reports stale paths, and disables through launchctl', async () =>
   await rm(home, { recursive: true, force: true });
 });
 
+test('enabling an unchanged loaded LaunchAgent leaves it running', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'cf-launchd-repeat-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const calls = [];
+  const run = async (_command, args) => { calls.push(args[0]); return { exitCode: 0, stdout: '', stderr: '' }; };
+  const backend = new LaunchdAutostart({ home, uid: 501, run });
+  const installed = { ...spec, logDir: path.join(home, 'logs') };
+  await backend.enable(installed);
+  calls.length = 0;
+  assert.equal((await backend.enable(installed)).loaded, true);
+  assert.deepEqual(calls, ['print']);
+});
+
+test('uses the custom label in the file, plist, and launchctl job target', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'cf-launchd-label-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const calls = [];
+  const run = async (_command, args) => { calls.push(args); return { exitCode: 0, stdout: '', stderr: '' }; };
+  const backend = new LaunchdAutostart({ home, uid: 501, label: 'vn.cftunnel.test', run });
+  await backend.enable({ ...spec, logDir: path.join(home, 'logs') });
+  assert.equal(path.basename(backend.file), 'vn.cftunnel.test.plist');
+  assert.match(await readFile(backend.file, 'utf8'), /<key>Label<\/key>\s*<string>vn\.cftunnel\.test<\/string>/);
+  assert.equal(await backend.kickstart(), true);
+  await backend.disable();
+  for (const [command, target] of calls) assert.equal(target, command === 'bootstrap' ? 'gui/501' : 'gui/501/vn.cftunnel.test');
+});
+
+test('keeps the saved plist when bootout fails and the job remains loaded', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'cf-launchd-bootout-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  let failBootout = false;
+  const run = async (_command, args) => {
+    const failed = failBootout && args[0] === 'bootout';
+    return { exitCode: failed ? 1 : 0, stdout: '', stderr: failed ? 'Permission denied' : '' };
+  };
+  const backend = new LaunchdAutostart({ home, uid: 501, run });
+  const installed = { ...spec, logDir: path.join(home, 'logs') };
+  await backend.enable(installed);
+  const saved = await readFile(backend.file, 'utf8');
+  failBootout = true;
+  await assert.rejects(backend.disable(), /Permission denied/);
+  await assert.rejects(backend.enable({ ...installed, cliPath: '/new/bin/cli.js' }), /Permission denied/);
+  assert.equal(await readFile(backend.file, 'utf8'), saved);
+  assert.equal((await backend.status()).loaded, true);
+});
+
 test('surfaces launchctl failures and unsupported platforms clearly', async () => {
   const home = await mkdtemp(path.join(tmpdir(), 'cf-launchd-fail-'));
   const backend = new LaunchdAutostart({ home, uid: 501, run: async (_e, args) => ({ exitCode: args[0] === 'bootstrap' ? 5 : 0, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error' }) });

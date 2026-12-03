@@ -37,6 +37,7 @@ export class ConnectorWatchdog {
   }
 
   private failed(projectId: string): void {
+    if (this.stopped || this.timers.has(projectId)) return;
     const settings = this.deps.settings(); const name = this.deps.projectName(projectId); const now = (this.deps.now ?? Date.now)();
     const previous = this.attempts.get(projectId);
     const count = previous && now - previous.last < STABLE_RESET_MS ? previous.count : 0;
@@ -45,9 +46,9 @@ export class ConnectorWatchdog {
     const delay = BACKOFF_MS[Math.min(count, BACKOFF_MS.length - 1)];
     this.attempts.set(projectId, { count: count + 1, last: now });
     this.deps.feed.push({ type: 'connector-failed', title: `${name} disconnected`, message: `Restarting in ${Math.round(delay / 1000)}s (attempt ${count + 1} of ${settings.maxRestartAttempts}).`, projectId, notify: settings.notifyOnDisconnect && count === 0 });
-    if (this.timers.has(projectId)) return;
     this.timers.set(projectId, (this.deps.setTimer ?? setTimeout)(async () => {
-      this.timers.delete(projectId); if (this.stopped) return;
+      this.timers.delete(projectId);
+      if (this.stopped || !this.deps.settings().autoRestartOnCrash) return;
       try {
         const result = await this.deps.start(projectId);
         if (result?.state === 'failed') throw new Error(result.error?.reason ?? result.error?.summary ?? 'restart failed');

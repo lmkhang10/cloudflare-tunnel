@@ -20,12 +20,13 @@ import { UpdateService } from './updates.js';
 import { validateTunnelConfig } from '../core/validation.js';
 import { checkLocalDns, type LocalDnsResult } from '../core/local-dns.js';
 import { flushDnsCache, type DnsFlushResult } from '../providers/dns-cache.js';
+import { runtimeStatus } from '../desktop/runtime.js';
 
 const PLAN_TTL_MS = 10 * 60_000;
 
 interface PreparedPlan { id: string; kind: 'quick' | 'named'; input: any; effects: string[]; confirmations: string[]; createdAt: number; }
 /** Where the running CLI lives; used to register launch-at-login and to verify updates. */
-export interface RuntimeInfo { nodePath: string; cliPath: string; logsDir: string; env?: Record<string, string>; }
+export interface RuntimeInfo { nodePath: string; cliPath: string; logsDir: string; desktopRuntimeDir?: string; env?: Record<string, string>; }
 
 export class TunnelKitService {
   private readonly plans = new Map<string, PreparedPlan>();
@@ -34,8 +35,7 @@ export class TunnelKitService {
   private readonly runtime?: RuntimeInfo; private readonly cloudflaredExecutable?: string;
   private activeWorkflows = 0;
   private readonly starting = new Set<string>();
-  /** The latest local DNS check per running custom-domain project; only kept while the connector runs. */
-  private readonly localDns = new Map<string, LocalDnsResult>();
+  private readonly localDns = new Map<string, { result?: LocalDnsResult }>();
   private readonly dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; private readonly dnsFlush?: () => Promise<DnsFlushResult>;
   constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult> }) {
     Object.assign(this, options); this.database = options.database;
@@ -45,11 +45,25 @@ export class TunnelKitService {
   get busy(): boolean { return this.activeWorkflows > 0; }
 
   getSettings(): AppSettings { return typeof this.store?.getSettings === 'function' ? resolveSettings(this.store.getSettings()) : { ...defaultSettings }; }
-  settingsView(): { values: AppSettings; definitions: typeof settingDefinitions } { return { values: this.getSettings(), definitions: settingDefinitions }; }
-  updateSettings(patch: unknown): { values: AppSettings; definitions: typeof settingDefinitions } {
+  settingsView() {
+    const desktopRuntimeDir = this.runtime?.desktopRuntimeDir;
+    return {
+      values: this.getSettings(), definitions: settingDefinitions,
+      capabilities: {
+        platform: process.platform,
+        desktopInstalled: Boolean(desktopRuntimeDir && runtimeStatus(desktopRuntimeDir).installed),
+        connectorPath: findExecutable(this.executable(), { pathEnv: withCommonBinDirs() }),
+      },
+    };
+  }
+  updateSettings(patch: unknown): ReturnType<TunnelKitService['settingsView']> {
     const values = validateSettingsPatch(patch);
     if (values.defaultAccountId) this.store.getAccount(values.defaultAccountId);
-    if (values.cloudflaredPath && !findExecutable(values.cloudflaredPath)) throw new Error('cloudflared was not found at that path, or it is not executable.');
+    if (values.cloudflaredPath) {
+      const executable = findExecutable(values.cloudflaredPath, { pathEnv: withCommonBinDirs() });
+      if (!executable) throw new Error('cloudflared was not found at that path, or it is not executable.');
+      values.cloudflaredPath = path.resolve(executable);
+    }
     this.store.saveSettings(values); return this.settingsView();
   }
 
@@ -71,8 +85,9 @@ export class TunnelKitService {
       let session: any; try { session = this.store.getLatestSession(project.id); } catch {}
       const observed = session ? this.supervisor.status(session.processKey) : { state: 'stopped', logs: '' };
       const status = this.starting.has(project.id) ? 'Starting' : !existsSync(project.path) ? 'Needs attention' : observed.state === 'running' ? 'Running' : 'Stopped';
-      const dns = observed.state === 'running' ? this.localDns.get(project.id) : undefined;
-      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname ? `https://${tunnel.hostname}` : undefined), processState: observed.state, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning: dns?.issue };
+      const dns = observed.state === 'running' ? this.localDns.get(project.id)?.result : undefined;
+      const dnsWarning = dns && dns.hostname === tunnel?.hostname ? dns.issue : undefined;
+      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname ? `https://${tunnel.hostname}` : undefined), processState: observed.state, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning };
     });
   }
 
@@ -89,9 +104,9 @@ export class TunnelKitService {
   }
   async prepareNamed(input: any): Promise<PreparedPlan> {
     input = this.checkInput('named', input);
-    const accountId = input.accountId || this.getSettings().defaultAccountId || undefined;
+    const accountId = (input.accountId ?? this.getSettings().defaultAccountId) || undefined;
     const account = accountId && this.accounts ? this.store.getAccount(accountId) : undefined;
-    const where = account ? ` in Cloudflare account ${account.label}` : '';
+    const where = account ? ` in Cloudflare account ${account.label}` : accountId ? '' : ' using the system login';
     return this.savePlan('named', { ...input, accountId }, [`Create or reuse tunnel ${input.tunnelName}${where}.`, `Create DNS route ${input.hostname}.`, `Start a connector to ${input.localUrl}.`], ['cloudflare-resources', 'start-connector']);
   }
   /** Rejects invalid settings before the review step, so a failed run never leaves a half-created project behind. */
@@ -102,7 +117,7 @@ export class TunnelKitService {
     const validation = validateTunnelConfig({ profile: input.profile ?? 'custom', operation: kind === 'named' ? 'create' : 'quick', localUrl: input.localUrl, tunnelName: input.tunnelName, hostname: input.hostname, projectRoot: input.projectPath });
     issues.push(...validation.issues);
     if (issues.length) throw Object.assign(new Error(`${issues[0].reason} ${issues[0].fix}`), { issues });
-    return input;
+    return { ...input, hostname: validation.normalized?.hostname };
   }
 
   private savePlan(kind: 'quick' | 'named', input: any, effects: string[], confirmations: string[]): PreparedPlan {
@@ -147,7 +162,7 @@ export class TunnelKitService {
     this.activeWorkflows++;
     try {
       const result = await operation();
-      if (kind === 'quick' && result?.state === 'succeeded' && result.publicUrl) this.feed.push({ type: 'quick-url', title: 'Quick Tunnel is live', message: result.publicUrl, projectId: result.projectId, notify: this.getSettings().notifyOnQuickUrl });
+      if (kind === 'quick' && result?.state === 'succeeded' && result.publicUrl) this.feed.push({ type: 'quick-url', title: 'Quick Tunnel URL assigned', message: result.publicUrl, projectId: result.projectId, notify: this.getSettings().notifyOnQuickUrl });
       return result;
     } finally { this.activeWorkflows--; }
   }
@@ -163,9 +178,11 @@ export class TunnelKitService {
     const tunnel = this.store.getTunnelForProject(projectId);
     if (tunnel?.kind !== 'named' || !tunnel.hostname) throw new Error('Only custom-domain projects have a hostname to check.');
     if (!this.dnsCheck) throw new Error('DNS checks are not available.');
-    const result = await this.dnsCheck(tunnel.hostname);
-    this.localDns.set(projectId, result);
-    return result;
+    // Each request owns its entry, so an earlier lookup cannot replace a newer result.
+    const check = { result: this.localDns.get(projectId)?.result };
+    this.localDns.set(projectId, check);
+    check.result = await this.dnsCheck(tunnel.hostname);
+    return check.result;
   }
   /** Clears the operating system DNS cache (macOS asks for an administrator password), then checks the running custom domains again. */
   async flushDnsCache(): Promise<any> {
@@ -226,12 +243,13 @@ export class TunnelKitService {
     if (raw.displayName !== undefined && (!displayName || displayName.length > 80)) throw Object.assign(new Error('A project name of 1-80 characters is required.'), { issues: [{ code: 'INPUT_DISPLAY_NAME_REQUIRED', field: 'displayName', reason: 'A project name of 1-80 characters is required.', fix: 'Enter a short name.' }] });
     const named = tunnel?.kind === 'named';
     const localUrl = text(raw.localUrl) ?? tunnel?.localUrl ?? '';
-    const hostname = named ? (text(raw.hostname)?.toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '') ?? tunnel?.hostname) : undefined;
+    let hostname = named ? (text(raw.hostname)?.toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '') ?? tunnel?.hostname) : undefined;
     const tunnelName = named ? (text(raw.tunnelName)?.toLowerCase() ?? tunnel?.name) : undefined;
     if (named && tunnel?.uuid && tunnelName !== tunnel.name) throw Object.assign(new Error('Cloudflare cannot rename an existing tunnel. Keep the tunnel name, or delete the project and create it again.'), { issues: [{ code: 'TUNNEL_RENAME_UNSUPPORTED', field: 'tunnelName', reason: 'Cloudflare cannot rename an existing tunnel.', fix: 'Keep the current tunnel name.' }] });
     if (tunnel) {
       const validation = validateTunnelConfig({ profile: project.profile, operation: named ? 'create' : 'quick', localUrl, tunnelName, hostname, projectRoot: project.path });
       if (!validation.ok) throw Object.assign(new Error(`${validation.issues[0].reason} ${validation.issues[0].fix}`), { issues: validation.issues });
+      hostname = validation.normalized?.hostname;
     }
     if (displayName && displayName !== project.displayName) this.store.renameProject(projectId, displayName);
     const changed = Boolean(tunnel) && (localUrl !== tunnel!.localUrl || hostname !== tunnel!.hostname || tunnelName !== tunnel!.name);
@@ -239,9 +257,13 @@ export class TunnelKitService {
     if (changed) {
       this.store.saveTunnel({ ...tunnel!, localUrl, hostname, name: tunnelName });
       if (this.runningProjectIds().includes(projectId)) result = await this.restart(projectId);
-      if (named && tunnel!.uuid && tunnel!.hostname && hostname !== tunnel!.hostname) {
-        dns = await this.namedWorkflow.deleteDnsRecord(tunnel!.accountId, tunnel!.hostname, tunnel!.uuid);
-        if (dns.state === 'failed' || dns.state === 'skipped') warnings.push(dns.detail);
+      if (named && tunnel?.uuid && tunnel.hostname && hostname !== tunnel.hostname) {
+        if (result && result.state !== 'succeeded') {
+          warnings.push(`The previous DNS record for ${tunnel.hostname} was kept. Remove it in Cloudflare after verifying the new hostname.`);
+        } else {
+          dns = await this.namedWorkflow.deleteDnsRecord(tunnel.accountId, tunnel.hostname, tunnel.uuid);
+          if (dns.state === 'failed' || dns.state === 'skipped') warnings.push(dns.detail);
+        }
       }
     }
     return { project: (await this.listProjects()).find(item => item.id === projectId), restarted: Boolean(result), result, dns, warnings };
@@ -262,6 +284,7 @@ export class TunnelKitService {
       }
     }
     this.store.removeProject(projectId);
+    this.localDns.delete(projectId);
     return { deleted: true, tunnelDeleted: Boolean(cloudflare?.tunnelDeleted), dns: cloudflare?.dns, warnings };
   }
 
@@ -269,6 +292,7 @@ export class TunnelKitService {
     let session; try { session = this.store.getLatestSession(projectId); } catch {}
     if (session && this.supervisor.status(session.processKey).state === 'running') throw new Error('Stop the connector before removing this project from the local dashboard.');
     this.store.removeProject(projectId);
+    this.localDns.delete(projectId);
   }
   async prepareCloudflareCleanup(projectId: string): Promise<any> {
     const tunnel = this.store.getTunnelForProject(projectId); return { enabled: false, code: 'CLOUDFLARE_CLEANUP_NOT_ENABLED', resources: tunnel ? { tunnelUuid: tunnel.uuid, hostname: tunnel.hostname, configPath: tunnel.configPath } : {}, message: 'Cloudflare resource deletion is not enabled in this release. Remove resources explicitly in the Cloudflare dashboard.' };
@@ -325,7 +349,7 @@ export class TunnelKitService {
   close(): void { this.database?.close(); }
 }
 
-export function createTunnelKitService(options: { dataDir?: string; cloudflaredExecutable?: string; runtime?: Omit<RuntimeInfo, 'logsDir'>; version?: string; packageName?: string } = {}): TunnelKitService {
+export function createTunnelKitService(options: { dataDir?: string; cloudflaredExecutable?: string; runtime?: Omit<RuntimeInfo, 'logsDir' | 'desktopRuntimeDir'>; version?: string; packageName?: string } = {}): TunnelKitService {
   const paths = options.dataDir ? appPathsFor(options.dataDir) : resolveAppPaths();
   const database = openStateDatabase(paths.database); const store = new StateStore(database); const supervisor = new ProcessSupervisor();
   let service: TunnelKitService | undefined;
@@ -340,7 +364,7 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
     credentialsFileFor: (accountId, tunnelName) => accounts.credentialsFileFor(accountId, tunnelName),
     dnsFor: accountId => new CloudflareDnsClient({ certPath: accounts.certPathFor(accountId) ?? process.env.TUNNEL_ORIGIN_CERT ?? path.join(os.homedir(), '.cloudflared', 'cert.pem') }),
   });
-  const runtime = options.runtime ? { ...options.runtime, logsDir: paths.logsDir } : undefined;
+  const runtime = options.runtime ? { ...options.runtime, logsDir: paths.logsDir, desktopRuntimeDir: paths.runtimeDir } : undefined;
   const updates = runtime && options.version ? new UpdateService({
     packageName: options.packageName ?? 'cloudflare-tunnel-kit', currentVersion: options.version, nodePath: runtime.nodePath, cliPath: runtime.cliPath,
     cloudflared: async () => { const found = findExecutable(executable()); const result = await adapter().version(); return { version: result.ok ? result.value.version : undefined, path: found }; },

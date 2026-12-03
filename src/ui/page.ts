@@ -1,3 +1,5 @@
+import { settingsPanelScript } from './settings-panel.js';
+
 export interface PageOptions { shell?: 'browser' | 'desktop'; daemon?: boolean; }
 
 /**
@@ -81,7 +83,7 @@ ${icons}
 <div id="settings" class="drawer" aria-hidden="true"><div class="drawer-overlay" data-close-settings></div><section class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
   <div class="drawer-head"><div><h2 id="settings-title">Settings</h2><p class="muted">${options.daemon ? 'Saved on this machine and applied by the background service.' : 'Foreground mode: tunnels stop when this terminal closes. Run cftunnel daemon start to keep them running.'}</p></div><button class="close" data-close-settings aria-label="Close settings"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <nav class="tabs" id="settings-tabs" role="tablist"></nav>
-  <div class="drawer-body" id="settings-body">Loading…</div>
+  <div class="drawer-body" id="settings-body" role="tabpanel">Loading…</div>
 </section></div>
 
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
@@ -147,8 +149,8 @@ code,pre{font-family:var(--mono);font-size:var(--fs-xs)}
 .dot.warn{background:var(--warning)}.dot.bad{background:var(--danger)}
 
 .switch{position:relative;display:inline-block;width:34px;height:20px;flex:none;cursor:pointer}
-.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
-.switch i{position:absolute;inset:0;border-radius:var(--r-full);background:var(--border-strong);transition:background var(--dur) var(--ease)}
+.switch input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.switch i{position:absolute;inset:0;pointer-events:none;border-radius:var(--r-full);background:var(--border-strong);transition:background var(--dur) var(--ease)}
 .switch i:before{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:var(--shadow-sm);transition:transform var(--dur) var(--ease)}
 .switch input:checked+i{background:var(--success)}.switch input:checked+i:before{transform:translateX(14px)}
 .switch input:focus-visible+i{box-shadow:var(--focus)}.switch input:disabled+i{opacity:.4}
@@ -253,9 +255,15 @@ input[aria-invalid=true]{border-color:var(--danger)}
 .tab{flex:1;height:28px;padding:0 var(--sp-2);border:0;border-radius:var(--r-sm);background:transparent;color:var(--text-2);font-size:var(--fs-xs);font-weight:600;cursor:pointer;white-space:nowrap}
 .tab.active{background:var(--surface);color:var(--text);box-shadow:var(--shadow-sm)}
 .setting{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-5);padding:var(--sp-3) 0;border-bottom:1px solid var(--border)}
+.setting-toggle{cursor:pointer;min-height:44px}
 .setting:last-child{border-bottom:0}
 .setting b{display:block;font-size:var(--fs-sm);font-weight:600}.setting span{display:block;color:var(--text-2);font-size:var(--fs-xs)}
 .setting input:not([type=checkbox]),.setting select{width:200px;flex:none}
+.settings-group{margin-bottom:var(--sp-5)}
+.settings-group h3{font-size:var(--fs-sm);margin:0 0 var(--sp-2)}
+.settings-group+.settings-group{border-top:1px solid var(--border);padding-top:var(--sp-4)}
+.settings-actions,.settings-service-actions{margin-top:var(--sp-3)}
+.settings-service-actions summary{font-size:var(--fs-sm);cursor:pointer}
 .group-title{font-size:var(--fs-xs);font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);margin:var(--sp-5) 0 var(--sp-2)}
 .account{border:1px solid var(--border);border-radius:var(--r-md);padding:var(--sp-3) var(--sp-4);margin:var(--sp-2) 0;display:grid;gap:var(--sp-2)}
 .account-top{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-2)}
@@ -302,7 +310,7 @@ const icons = String.raw`<svg width="0" height="0" style="position:absolute" ari
 
 const script = String.raw`
 const boot=JSON.parse(document.getElementById('boot').textContent);
-let token='',projects=[],accountsCache=null,mode='quick',stage=0,plan=null,running=false,wizardTrigger=null,settingsTab='general',loginPoll=null,openMenu=null;
+let token='',projects=[],accountsCache=null,mode='quick',stage=0,plan=null,running=false,wizardTrigger=null,openMenu=null;
 const projectErrors={},openDetails=new Set(),busy={};
 const q=(s,root)=>(root||document).querySelector(s),qa=(s,root)=>[...(root||document).querySelectorAll(s)];
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -319,12 +327,13 @@ function accountOptions(selected,includeLegacy){const list=(accountsCache&&accou
 async function fillAccountSelect(){const data=await loadAccounts();q('#account-select').innerHTML=accountOptions(data.defaultAccountId||'',true)}
 
 /* ---------- project list ---------- */
+let bulkRunning=false;
 async function load(){if(!accountsCache)await loadAccounts();try{const data=await api('/api/projects');projects=data.projects||[];render()}catch(e){q('#projects').innerHTML='<div class="empty-state"><b>Could not load projects</b><p>'+esc(e.message)+'</p><button class="btn secondary" data-action="refresh">Try again</button></div>'}}
 function render(){
   const live=projects.filter(p=>p.status==='Running').length;
   setText(q('#summary'),projects.length?(live+' of '+projects.length+' running · Saved projects stored only on this machine'):'Saved projects · stored only on this machine');
-  q('[data-action="start-all"]').disabled=!projects.length||live===projects.length;
-  q('[data-action="stop-all"]').disabled=!live;
+  q('[data-action="start-all"]').disabled=bulkRunning||!projects.length||live===projects.length;
+  q('[data-action="stop-all"]').disabled=bulkRunning||!live;
   patchRows();
 }
 /* Background refreshes only touch rows whose data changed, so hover, focus, menus, and scroll positions survive. */
@@ -355,6 +364,7 @@ function emptyState(){return '<div class="empty-state"><h2>No tunnels yet</h2><p
 function statusBadge(p){if(p.status==='Starting'&&!busy[p.id])return '<span class="badge"><span class="spinner" aria-hidden="true"></span>Starting…</span>';if(busy[p.id])return '<span class="badge"><span class="spinner" aria-hidden="true"></span>'+esc(busy[p.id])+'</span>';if(p.status==='Running')return '<span class="badge success">Running</span>';if(p.status==='Needs attention')return '<span class="badge warning">Needs attention</span>';if(projectErrors[p.id])return '<span class="badge danger">Failed</span>';return '<span class="badge">Stopped</span>'}
 function row(p){
   const isRunning=p.status==='Running',dot=isRunning?'ok':projectErrors[p.id]?'bad':p.status==='Needs attention'?'warn':'';
+  const relink=p.status==='Needs attention'?'<form class="notice warning" data-relink-project="'+esc(p.id)+'"><label for="relink-'+esc(p.id)+'"><b>Project folder is missing</b></label><div class="row-actions" style="margin-top:8px"><input id="relink-'+esc(p.id)+'" name="path" required value="'+esc(p.path)+'" style="flex:1 1 220px"><button type="submit" class="btn secondary sm">Relink folder</button></div></form>':'';
   const url=p.publicUrl?'<a href="'+esc(p.publicUrl)+'" target="_blank" rel="noreferrer">'+esc(p.publicUrl.replace(/^https?:\/\//,''))+'</a><button class="copy" data-copy-url="'+esc(p.publicUrl)+'" aria-label="Copy URL" title="Copy URL">'+icon('copy')+'</button><span class="arrow">→</span>':(p.kind==='named'&&p.hostname?'<span>'+esc(p.hostname)+'</span><span class="arrow">→</span>':'');
   const action=busy[p.id]||p.status==='Starting'?'<button class="btn secondary sm" disabled>'+esc(busy[p.id]||'Starting…')+'</button>':isRunning?'<button class="btn secondary sm" data-project="'+esc(p.id)+'" data-command="stop">'+icon('stop')+'Stop</button>':'<button class="btn primary sm" data-project="'+esc(p.id)+'" data-command="start">'+icon('play')+'Start</button>';
   const failure=projectErrors[p.id]&&!isRunning?'<div class="notice danger" role="alert"><b>'+esc(projectErrors[p.id].title)+'</b>'+esc(projectErrors[p.id].detail)+(projectErrors[p.id].code==='DNS_RECORD_EXISTS'?'<div class="row-actions" style="margin-top:8px"><button class="btn danger sm" data-project="'+esc(p.id)+'" data-command="replace-dns">Replace DNS record</button></div>':projectErrors[p.id].code==='TUNNEL_NAME_CONFLICT'?'<div class="row-actions" style="margin-top:8px"><button class="btn danger sm" data-project="'+esc(p.id)+'" data-command="replace-tunnel">Replace old tunnel</button><button class="btn secondary sm" data-action="edit" data-project="'+esc(p.id)+'">Edit tunnel name</button></div>':'')+'</div>':'';
@@ -362,9 +372,9 @@ function row(p){
   return '<article class="row" data-row="'+esc(p.id)+'">'
    +'<div class="row-main"><i class="dot '+dot+'"></i><div class="row-text"><div class="row-title"><b>'+esc(p.displayName)+'</b><span class="tag">'+(p.kind==='named'?'Custom domain':'Quick Tunnel')+'</span>'+(p.accountLabel?'<span class="tag">'+esc(p.accountLabel)+'</span>':'')+'</div>'
    +'<div class="row-meta">'+url+'<code>'+esc(p.localUrl||p.path)+'</code></div></div></div>'
-   +'<div class="row-side"><label class="autostart" title="Start this project when the background service launches"><span class="switch"><input type="checkbox" data-autostart-project="'+esc(p.id)+'"'+(p.autoStart?' checked':'')+' aria-label="Start '+esc(p.displayName)+' with the service"><i></i></span>Auto-start</label>'+statusBadge(p)+action
+   +'<div class="row-side"><label class="autostart" title="Start this project when the background service launches"><span class="switch"><input type="checkbox" data-autostart-project="'+esc(p.id)+'"'+(p.autoStart?' checked':'')+' aria-label="Start '+esc(p.displayName)+' with the service"><i aria-hidden="true"></i></span>Auto-start</label>'+statusBadge(p)+action
    +'<div class="menu-anchor"><button class="btn ghost sm icon-only" data-row-menu="'+esc(p.id)+'" aria-label="More actions for '+esc(p.displayName)+'" aria-haspopup="menu">'+icon('more')+'</button></div></div>'
-   +'<div class="row-extra">'+failure+dnsNotice+'<div class="details hidden" data-details="'+esc(p.id)+'"></div></div></article>';
+   +'<div class="row-extra">'+relink+failure+dnsNotice+'<div class="details hidden" data-details="'+esc(p.id)+'"></div></div></article>';
 }
 function rowMenu(p){const isRunning=p.status==='Running';return '<div class="menu" role="menu">'
   +(isRunning?'<button role="menuitem" data-project="'+esc(p.id)+'" data-command="restart">'+icon('rotate')+'<span>Restart</span></button>':'')
@@ -388,15 +398,60 @@ async function runCommand(id,command){
   finally{delete busy[id];await load()}
 }
 
+async function runBulkCommand(command){
+  if(bulkRunning)return;
+  bulkRunning=true;
+  render();
+  try{
+    const response=await api('/api/projects/'+command,{method:'POST',body:'{}'});
+    if(command==='start-all'){
+      let failures=0;
+      for(const {projectId,result} of response.results||[]){
+        if(result.state==='failed'){
+          projectErrors[projectId]=describeError(result.error);
+          failures++;
+        }else if(result.state==='succeeded')delete projectErrors[projectId];
+      }
+      if(failures)toast(failures+(failures===1?' tunnel could not start.':' tunnels could not start.'),'error');
+    }
+  }catch(err){toast(err.message,'error')}
+  finally{bulkRunning=false;await load()}
+}
+
+async function relinkProject(form){
+  const input=form.elements.path;
+  const path=input.value.trim();
+  if(!path){toast('Enter the new project folder.','error');input.focus();return}
+  const button=q('button[type="submit"]',form);
+  if(button.disabled)return;
+  button.disabled=true;
+  try{
+    await api('/api/projects/'+encodeURIComponent(form.dataset.relinkProject)+'/relink',{method:'POST',body:JSON.stringify({path})});
+    toast('Project folder updated');
+    await load();
+  }catch(err){toast(err.message,'error');input.focus()}
+  finally{button.disabled=false}
+}
+
 async function flushDns(button){
-  button.disabled=true;const label=button.innerHTML;button.innerHTML='<span class="spinner" aria-hidden="true"></span>Waiting for your password…';
-  try{const r=await api('/api/dns/flush',{method:'POST',body:'{}'});toast(r.warnings&&r.warnings.length?'DNS cache cleared. '+r.warnings.join(' '):'DNS cache cleared. Open the URL again.',r.warnings&&r.warnings.length?'error':'',r.warnings&&r.warnings.length?10000:0)}
+  button.disabled=true;const label=button.innerHTML;button.innerHTML='<span class="spinner" aria-hidden="true"></span>Clearing DNS cache…';
+  const currentResult=wizardResult;
+  try{
+    const r=await api('/api/dns/flush',{method:'POST',body:'{}'});
+    const hostname=currentResult?.localDns?.hostname;
+    const updated=hostname&&(r.results||[]).find(item=>item?.hostname===hostname);
+    if(updated&&wizardResult===currentResult){
+      wizardResult={...currentResult,localDns:updated};
+      q('#result').innerHTML=resultHtml(wizardResult);
+    }
+    toast(r.warnings&&r.warnings.length?'DNS cache cleared. '+r.warnings.join(' '):'DNS cache cleared.',r.warnings&&r.warnings.length?'error':'',r.warnings&&r.warnings.length?10000:0)
+  }
   catch(err){toast(err.message,'error',err.message.includes('cancelled')?0:12000)}
   finally{button.disabled=false;button.innerHTML=label;await load()}
 }
 async function checkDns(id,button){
   if(button&&!button.closest('.menu'))button.disabled=true;
-  try{const r=await api('/api/projects/'+encodeURIComponent(id)+'/dns-check',{method:'POST',body:'{}'});toast(r.issue?r.issue.reason:r.state==='unknown'?'Could not reach public DNS to compare. Check your network.':r.hostname+' resolves on this computer.',r.issue||r.state==='unknown'?'error':'',r.issue?8000:0)}
+  try{const r=await api('/api/projects/'+encodeURIComponent(id)+'/dns-check',{method:'POST',body:'{}'});toast(r.issue?r.issue.reason:r.state==='unknown'?'Could not complete the DNS check. Check your network and try again.':r.hostname+' resolves on this computer.',r.issue||r.state==='unknown'?'error':'',r.issue?8000:0)}
   catch(err){toast(err.message,'error')}
   finally{if(button)button.disabled=false;await load()}
 }
@@ -422,7 +477,7 @@ let editId=null;
 async function openEdit(id,trigger){closeMenus();const p=projects.find(x=>x.id===id);if(!p)return;let tunnel={};try{tunnel=(await api('/api/projects/'+encodeURIComponent(id))).tunnel||{}}catch{}editId=id;const f=q('#edit-form');f.reset();qa('#edit-form .field-error').forEach(el=>el.remove());qa('#edit-form [aria-invalid]').forEach(el=>el.setAttribute('aria-invalid','false'));const named=p.kind==='named';f.displayName.value=p.displayName||'';f.localUrl.value=p.localUrl||tunnel.localUrl||'';f.hostname.value=tunnel.hostname||p.hostname||'';f.tunnelName.value=tunnel.name||'';f.tunnelName.disabled=Boolean(tunnel.uuid);q('#e-tunnel-hint').textContent=tunnel.uuid?'Cloudflare cannot rename an existing tunnel.':'Lowercase letters, numbers, and hyphens.';q('#edit-named').classList.toggle('hidden',!named);q('#edit-subtitle').textContent=p.status==='Running'?'Saving restarts the running tunnel with the new settings.':'Changes apply the next time the tunnel starts.';const d=q('#edit');d._trigger=trigger;d.classList.add('open');d.setAttribute('aria-hidden','false');document.body.style.overflow='hidden';setTimeout(()=>f.localUrl.focus(),250)}
 function closeEdit(){const d=q('#edit');if(!d.classList.contains('open')||q('#edit-save').disabled)return;d.classList.remove('open');d.setAttribute('aria-hidden','true');document.body.style.overflow='';if(d._trigger&&d._trigger.focus&&document.contains(d._trigger))d._trigger.focus();editId=null}
 async function saveEdit(){const f=q('#edit-form'),p=projects.find(x=>x.id===editId);if(!p)return closeEdit();const body={displayName:f.displayName.value,localUrl:f.localUrl.value};if(p.kind==='named'){body.hostname=f.hostname.value;if(!f.tunnelName.disabled)body.tunnelName=f.tunnelName.value}qa('#edit-form .field-error').forEach(el=>el.remove());const button=q('#edit-save');button.disabled=true;button.innerHTML='<span class="spinner" aria-hidden="true"></span>Saving…';const id=editId;busy[id]='Saving…';render();
-  try{const r=await api('/api/projects/'+encodeURIComponent(id)+'/update',{method:'POST',body:JSON.stringify(body)});delete projectErrors[id];if(r.result&&r.result.state==='failed'){projectErrors[id]=describeError(r.result.error);toast('Saved, but the restart failed: '+projectErrors[id].title,'error')}else if(r.warnings&&r.warnings.length)toast('Saved. '+r.warnings.join(' '),'error',10000);else toast(r.restarted?'Saved and restarted':'Saved');button.disabled=false;closeEdit()}
+  try{const r=await api('/api/projects/'+encodeURIComponent(id)+'/update',{method:'POST',body:JSON.stringify(body)});delete projectErrors[id];if(r.result&&r.result.state==='failed'){projectErrors[id]=describeError(r.result.error);projectErrors[id].detail=[projectErrors[id].detail,...(r.warnings||[])].filter(Boolean).join(' ');toast('Saved, but the restart failed: '+projectErrors[id].title,'error')}else if(r.warnings&&r.warnings.length)toast('Saved. '+r.warnings.join(' '),'error',10000);else toast(r.restarted?'Saved and restarted':'Saved');button.disabled=false;closeEdit()}
   catch(err){for(const issue of err.issues||[]){const el=issue.field&&f.elements[issue.field];if(el){el.setAttribute('aria-invalid','true');const hint=document.createElement('p');hint.className='hint field-error';hint.textContent=issue.reason+' '+issue.fix;el.parentElement.append(hint)}}toast(err.message,'error')}
   finally{button.disabled=false;button.textContent='Save changes';delete busy[id];await load()}}
 
@@ -448,36 +503,24 @@ async function doctor(manual){
 }
 
 /* ---------- menus ---------- */
-function closeMenus(){qa('.menu').forEach(m=>{if(m.id==='new-menu')m.hidden=true;else m.remove()});qa('[aria-expanded="true"]').forEach(b=>b.setAttribute('aria-expanded','false'));openMenu=null}
+function closeMenus(){qa('.menu').forEach(m=>{if(m.id==='new-menu')m.hidden=true;else m.remove()});qa('[aria-expanded="true"]').forEach(b=>b.setAttribute('aria-expanded','false'));openMenu=null;if(streamRenderPending)queueMicrotask(renderStreamProjects)}
 function toggleNewMenu(button){const menu=q('#new-menu');const open=menu.hidden;closeMenus();if(open){menu.hidden=false;button.setAttribute('aria-expanded','true');openMenu=menu;menu.querySelector('button').focus()}}
 function toggleRowMenu(button){const id=button.dataset.rowMenu;const already=button.parentElement.querySelector('.menu');closeMenus();if(already)return;const p=projects.find(x=>x.id===id);if(!p)return;button.insertAdjacentHTML('afterend',rowMenu(p));openMenu=button.nextElementSibling;button.setAttribute('aria-expanded','true');openMenu.querySelector('button').focus()}
 
 /* ---------- create wizard ---------- */
-function openWizard(nextMode,trigger){closeMenus();mode=nextMode;stage=0;plan=null;wizardTrigger=trigger;q('#setup-form').reset();delete q('[name=tunnelName]').dataset.edited;qa('#setup-form .field-error').forEach(el=>el.remove());qa('#setup-form [aria-invalid]').forEach(el=>el.setAttribute('aria-invalid','false'));q('[name=projectPath]').value=boot.cwd;q('[name=localUrl]').value='http://127.0.0.1:8000';q('#named-fields').classList.toggle('hidden',mode!=='named');q('#named-notice').classList.toggle('hidden',mode!=='named');q('#wizard-title').textContent=mode==='named'?'Set up a custom domain':'Create a Quick Tunnel';q('#wizard-subtitle').textContent=mode==='named'?'Cloudflare account, tunnel, DNS, and connector':'No Cloudflare login required';if(mode==='named')fillAccountSelect();showStage();const drawer=q('#wizard');drawer.classList.add('open');drawer.setAttribute('aria-hidden','false');document.body.style.overflow='hidden';q('.drawer-panel',drawer).focus();setTimeout(()=>q('[name=displayName]').focus(),250)}
-function closeWizard(){if(running)return;const drawer=q('#wizard');drawer.classList.remove('open');drawer.setAttribute('aria-hidden','true');document.body.style.overflow='';if(wizardTrigger?.focus)wizardTrigger.focus();wizardTrigger=null}
+let wizardResult=null;
+function openWizard(nextMode,trigger){closeMenus();mode=nextMode;stage=0;plan=null;wizardResult=null;wizardTrigger=trigger;q('#setup-form').reset();delete q('[name=tunnelName]').dataset.edited;qa('#setup-form .field-error').forEach(el=>el.remove());qa('#setup-form [aria-invalid]').forEach(el=>el.setAttribute('aria-invalid','false'));q('[name=projectPath]').value=boot.cwd;q('[name=localUrl]').value='http://127.0.0.1:8000';q('#named-fields').classList.toggle('hidden',mode!=='named');q('#named-notice').classList.toggle('hidden',mode!=='named');q('#wizard-title').textContent=mode==='named'?'Set up a custom domain':'Create a Quick Tunnel';q('#wizard-subtitle').textContent=mode==='named'?'Cloudflare account, tunnel, DNS, and connector':'No Cloudflare login required';if(mode==='named')fillAccountSelect();showStage();const drawer=q('#wizard');drawer.classList.add('open');drawer.setAttribute('aria-hidden','false');document.body.style.overflow='hidden';q('.drawer-panel',drawer).focus();setTimeout(()=>q('[name=displayName]').focus(),250)}
+function closeWizard(){if(running)return;wizardResult=null;const drawer=q('#wizard');drawer.classList.remove('open');drawer.setAttribute('aria-hidden','true');document.body.style.overflow='';if(wizardTrigger?.focus)wizardTrigger.focus();wizardTrigger=null}
 function canClose(target){if(running)return false;const overlay=q('#wizard .drawer-overlay');return target===overlay||Boolean(target.closest?.('#wizard [data-close]'))}
 function showStage(){q('#fields').classList.toggle('hidden',stage!==0);q('#review').classList.toggle('hidden',stage!==1);q('#running').classList.toggle('hidden',stage!==2);qa('.stepper li').forEach((el,i)=>el.classList.toggle('active',i<=stage));q('#continue').textContent=stage===0?'Review changes':stage===1?'Confirm and run':'Done';q('#continue').disabled=stage===2&&running}
 function values(){const data=Object.fromEntries(new FormData(q('#setup-form')));return {...data,profile:data.profile||'custom'}}
 function validate(data){let first=null;const mark=(name,bad)=>{const el=q('[name='+name+']');el.setAttribute('aria-invalid',bad?'true':'false');if(bad&&!first)first=el};mark('displayName',!data.displayName);mark('localUrl',!/^https?:\/\//.test(data.localUrl||''));if(mode==='named'){mark('tunnelName',!data.tunnelName);mark('hostname',!data.hostname)}if(first){first.focus();throw new Error(mode==='named'&&(!data.tunnelName||!data.hostname)?'Tunnel name and public hostname are required.':'Check the highlighted fields.')}}
-function resultHtml(result){let html='';if(result&&result.state==='succeeded'){html='<div class="notice info"><b>'+icon('check')+' Tunnel is live</b>'+(result.publicUrl?'<div class="url-line"><a href="'+esc(result.publicUrl)+'" target="_blank" rel="noreferrer">'+esc(result.publicUrl)+'</a><button type="button" class="btn secondary sm" data-copy-url="'+esc(result.publicUrl)+'">'+icon('copy')+'Copy URL</button></div>':'')+'</div>'+(result.localDns&&result.localDns.issue?'<div class="notice warning" role="status"><b>'+esc(result.localDns.issue.reason)+'</b>'+esc(result.localDns.issue.fix)+(result.localDns.issue.code==='LOCAL_DNS_STALE'?'<div class="row-actions" style="margin-top:8px"><button type="button" class="btn primary sm" data-action="dns-flush">'+icon('refresh')+'Clear DNS cache</button></div>':'')+'</div>':'')}else{const d=describeError(result&&result.error);html='<div class="notice danger"><b>'+esc(d.title)+'</b>'+esc(d.detail)+'</div>'}return html+'<details><summary>Technical details</summary><pre>'+esc(JSON.stringify(result,null,2))+'</pre></details>'}
+function resultHtml(result){let html='';if(result&&result.state==='succeeded'){html='<div class="notice info"><b>'+icon('check')+(mode==='named'?' Connector started':' Quick Tunnel URL assigned')+'</b>'+(result.publicUrl?'<div class="url-line"><a href="'+esc(result.publicUrl)+'" target="_blank" rel="noreferrer">'+esc(result.publicUrl)+'</a><button type="button" class="btn secondary sm" data-copy-url="'+esc(result.publicUrl)+'">'+icon('copy')+'Copy URL</button></div>':'')+'</div>'+(result.localDns&&result.localDns.issue?'<div class="notice warning" role="status"><b>'+esc(result.localDns.issue.reason)+'</b>'+esc(result.localDns.issue.fix)+(result.localDns.issue.code==='LOCAL_DNS_STALE'?'<div class="row-actions" style="margin-top:8px"><button type="button" class="btn primary sm" data-action="dns-flush">'+icon('refresh')+'Clear DNS cache</button></div>':'')+'</div>':'')}else{const d=describeError(result&&result.error);html='<div class="notice danger"><b>'+esc(d.title)+'</b>'+esc(d.detail)+'</div>'}return html+'<details><summary>Technical details</summary><pre>'+esc(JSON.stringify(result,null,2))+'</pre></details>'}
 function markIssues(issues){let first=null;for(const issue of issues||[]){const el=issue.field&&q('#setup-form [name='+issue.field+']');if(el){el.setAttribute('aria-invalid','true');let hint=el.parentElement.querySelector('.field-error');if(!hint){hint=document.createElement('p');hint.className='hint field-error';el.parentElement.append(hint)}hint.textContent=issue.reason+' '+issue.fix;first=first||el}}first?.focus()}
 function slug(value){return String(value||'').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,63)}
-async function next(){try{if(stage===0){const data=values();qa('#setup-form .field-error').forEach(el=>el.remove());validate(data);try{plan=await api('/api/plans/'+mode,{method:'POST',body:JSON.stringify(data)})}catch(err){markIssues(err.issues);throw err}q('#effects').innerHTML=plan.effects.map(x=>'<li>'+esc(x)+'</li>').join('');stage=1;showStage()}else if(stage===1){stage=2;running=true;showStage();q('#result').innerHTML='<span><span class="spinner" aria-hidden="true"></span>Running validated workflow…</span>';const result=await api('/api/execute',{method:'POST',body:JSON.stringify({planId:plan.id,confirmations:plan.confirmations})});q('#result').innerHTML=resultHtml(result);if(result.state==='failed'&&result.projectId)projectErrors[result.projectId]=describeError(result.error);await load()}else closeWizard()}catch(e){if(stage===2)q('#result').innerHTML=resultHtml({state:'failed',error:{title:e.message}});toast(e.message,'error')}finally{if(stage===2){running=false;showStage()}}}
+async function next(){try{if(stage===0){const data=values();qa('#setup-form .field-error').forEach(el=>el.remove());validate(data);try{plan=await api('/api/plans/'+mode,{method:'POST',body:JSON.stringify(data)})}catch(err){markIssues(err.issues);throw err}q('#effects').innerHTML=plan.effects.map(x=>'<li>'+esc(x)+'</li>').join('');stage=1;showStage()}else if(stage===1){stage=2;running=true;showStage();q('#result').innerHTML='<span><span class="spinner" aria-hidden="true"></span>Running validated workflow…</span>';const result=await api('/api/execute',{method:'POST',body:JSON.stringify({planId:plan.id,confirmations:plan.confirmations})});wizardResult=result;q('#result').innerHTML=resultHtml(result);if(result.state==='failed'&&result.projectId)projectErrors[result.projectId]=describeError(result.error);await load()}else closeWizard()}catch(e){if(stage===2)q('#result').innerHTML=resultHtml({state:'failed',error:{title:e.message}});toast(e.message,'error')}finally{if(stage===2){running=false;showStage()}}}
 
-/* ---------- settings ---------- */
-const settingsTabs=[['general','General'],['tunnels','Tunnels'],['accounts','Accounts'],['cloudflared','cloudflared'],['notifications','Notifications'],['updates','Updates']];
-function openSettings(tab,trigger){closeMenus();settingsTab=tab||settingsTab;const d=q('#settings');d.classList.add('open');d.setAttribute('aria-hidden','false');document.body.style.overflow='hidden';q('.drawer-panel',d).focus();d._trigger=trigger;renderSettings()}
-function closeSettings(){const d=q('#settings');d.classList.remove('open');d.setAttribute('aria-hidden','true');document.body.style.overflow='';if(loginPoll){clearInterval(loginPoll);loginPoll=null}if(d._trigger&&d._trigger.focus)d._trigger.focus();accountsCache=null;load()}
-function toggle(attr,checked,label,hint){return '<div class="setting"><div><b>'+esc(label)+'</b>'+(hint?'<span>'+esc(hint)+'</span>':'')+'</div><span class="switch"><input type="checkbox" '+attr+(checked?' checked':'')+' aria-label="'+esc(label)+'"><i></i></span></div>'}
-function field(def,value){if(def.key==='defaultAccountId')return '';const hint=def.hint;if(def.type==='boolean')return toggle('data-setting="'+def.key+'"',value,def.label,hint);let input;if(def.type==='enum')input='<select data-setting="'+def.key+'" aria-label="'+esc(def.label)+'">'+def.values.map(v=>'<option'+(v===value?' selected':'')+'>'+esc(v)+'</option>').join('')+'</select>';else if(def.type==='integer')input='<input type="number" data-setting="'+def.key+'" min="'+def.min+'" max="'+def.max+'" value="'+esc(value)+'" aria-label="'+esc(def.label)+'">';else input='<input type="text" data-setting="'+def.key+'" value="'+esc(value)+'" placeholder="Auto-detect" aria-label="'+esc(def.label)+'">';return '<div class="setting"><div><b>'+esc(def.label)+'</b>'+(hint?'<span>'+esc(hint)+'</span>':'')+'</div>'+input+'</div>'}
-async function renderSettings(){q('#settings-tabs').innerHTML=settingsTabs.map(t=>'<button class="tab'+(t[0]===settingsTab?' active':'')+'" role="tab" aria-selected="'+(t[0]===settingsTab)+'" data-settings-tab="'+t[0]+'">'+t[1]+'</button>').join('');const body=q('#settings-body');const tab=settingsTab;try{let html='';if(tab==='accounts')html=await accountsHtml();else{const data=await api('/api/settings');if(tab==='general')html+=await autostartBlock();html+=data.definitions.filter(d=>d.group===tab).map(d=>field(d,data.values[d.key])).join('');if(tab==='updates'||tab==='cloudflared')html+=await updatesBlock(tab);if(tab==='general'&&boot.daemon)html+='<div class="group-title">Background service</div><div class="row-actions"><button class="btn danger sm" data-service="shutdown">Stop service and all tunnels</button></div>'}if(tab===settingsTab)body.innerHTML=html||'<p class="muted">No settings in this group.</p>'}catch(e){body.innerHTML='<div class="notice danger">'+esc(e.message)+'</div>'}}
-async function autostartBlock(){const s=await api('/api/autostart');let html=toggle('data-autostart'+(s.supported?'':' disabled'),s.enabled,'Launch at login',s.detail);if(s.stale)html+='<div class="notice warning"><b>'+esc(s.detail)+'</b><button class="btn secondary sm" data-autostart-repair>Repair</button></div>';return html}
-async function updatesBlock(tab){const u=await api('/api/updates');if(tab==='cloudflared'){const c=u.cloudflared||{};return '<div class="group-title">Installed cloudflared</div><div class="kv"><span>Installed</span><b>'+esc(c.current||'unknown')+'</b><span>Latest</span><b>'+esc(c.latest||'not checked')+'</b><span>Location</span><code>'+esc(c.path||'not found on PATH')+'</code></div>'+(c.available?'<div class="notice warning" style="margin-top:12px"><b>A newer cloudflared is available</b>Upgrade with: <code>'+esc(c.hint)+'</code></div>':'')}let html='<div class="group-title">cftunnel</div><div class="kv"><span>Installed</span><b>'+esc(u.current||'unknown')+'</b><span>Latest</span><b>'+esc(u.latest||'not checked')+'</b><span>Last check</span><b>'+esc(u.checkedAt?new Date(u.checkedAt).toLocaleString():'never')+'</b><span>Install type</span><b>'+esc(u.installKind)+'</b></div>';if(u.error)html+='<div class="notice warning" style="margin-top:12px">'+esc(u.error)+'</div>';html+='<div class="row-actions" style="margin-top:16px"><button class="btn secondary sm" data-update="check">Check now</button>';if(u.available&&u.installKind==='global')html+='<button class="btn primary sm" data-update="install"'+(u.installing?' disabled':'')+'>Install '+esc(u.latest)+' and restart</button>';html+='</div>';if(u.available&&u.installKind!=='global')html+='<div class="notice info" style="margin-top:12px">Update this copy with: <code>'+esc(u.installCommand)+'</code></div>';return html}
-function accountBadge(a){if(a.certMissing)return '<span class="badge danger">Certificate missing</span>';if(a.status==='ok')return '<span class="badge success">Verified</span>';if(a.status==='auth-failed')return '<span class="badge danger">Sign-in expired</span>';if(a.status==='error')return '<span class="badge warning">Check failed</span>';return '<span class="badge">Not verified</span>'}
-async function accountsHtml(){const data=await loadAccounts();let found={candidates:[]};try{found=await api('/api/accounts/discover')}catch{}const fresh=found.candidates.filter(c=>!c.alreadyImported&&!c.duplicateOf);const twins=c=>found.candidates.filter(o=>o.duplicateOf===c.fileName).map(o=>o.fileName);let html='<p class="hint">Each account keeps its own certificate in the app data folder. Signing in here never replaces ~/.cloudflared/cert.pem.</p>';if(fresh.length)html+='<div class="notice info" style="margin-top:12px"><b>Found '+fresh.length+' certificate(s) in ~/.cloudflared</b><div class="row-actions" style="margin:8px 0">'+fresh.map(c=>'<button class="btn secondary sm" data-import="'+esc(c.candidateId)+'">Import '+esc(c.fileName)+(twins(c).length?' · same as '+esc(twins(c).join(', ')):'')+'</button>').join('')+(fresh.length>1?'<button class="btn primary sm" data-import-all>Import all</button>':'')+'</div>Files are copied; the originals stay untouched.</div>';html+=data.accounts.length?data.accounts.map(a=>'<div class="account"><div class="account-top"><b>'+esc(a.label)+(a.isDefault?' · default':'')+'</b>'+accountBadge(a)+'</div><code>'+esc(a.accountTag?'Account '+a.accountTag:'Account ID unknown')+' · '+a.tunnelCount+' tunnel(s)</code><div class="row-actions"><button class="btn secondary sm" data-account="verify" data-id="'+esc(a.id)+'">Verify</button><button class="btn ghost sm" data-account="rename" data-id="'+esc(a.id)+'">Rename</button>'+(a.isDefault?'':'<button class="btn ghost sm" data-account="default" data-id="'+esc(a.id)+'">Make default</button>')+'<button class="btn ghost sm" data-account="relogin" data-id="'+esc(a.id)+'">Sign in again</button><button class="btn danger sm" data-account="remove" data-id="'+esc(a.id)+'">Remove</button></div></div>').join(''):'<div class="empty-state"><b>No Cloudflare accounts connected</b><p>Custom domains need an account. Quick Tunnels do not.</p></div>';return html+'<div id="login-box"></div><div class="row-actions" style="margin-top:12px"><button class="btn primary" data-account="add">'+icon('plus')+'Add Cloudflare account</button></div>'}
-async function startLogin(payload){const job=await api('/api/accounts/login',{method:'POST',body:JSON.stringify(payload)});const show=j=>{const box=q('#login-box');if(!box)return;box.innerHTML='<div class="login-box">'+(j.state==='running'?'<b><span class="spinner" aria-hidden="true"></span>Waiting for Cloudflare sign-in…</b><span>Finish the authorization in your browser.</span>'+(j.loginUrl?'<span>Browser did not open? <a href="'+esc(j.loginUrl)+'" target="_blank" rel="noreferrer">Open the Cloudflare sign-in page</a></span>':''):j.state==='succeeded'?'<b>'+icon('check')+' Account connected.</b>':'<b>Sign-in failed.</b><span>'+esc((j.error&&j.error.summary)||'')+'</span>')+'</div>'};show(job);if(loginPoll)clearInterval(loginPoll);loginPoll=setInterval(async()=>{try{const j=await api('/api/accounts/login/'+encodeURIComponent(job.id));show(j);if(j.state!=='running'){clearInterval(loginPoll);loginPoll=null;if(j.state==='succeeded'){toast('Cloudflare account connected');accountsCache=null;renderSettings()}}}catch(e){clearInterval(loginPoll);loginPoll=null;toast(e.message,'error')}},1500)}
-async function accountAction(action,id,el){if(action==='add'){q('#login-box').innerHTML='<div class="login-box"><div class="field" style="margin:0"><label for="new-account-label">Account name</label><input id="new-account-label" maxlength="60" placeholder="work, personal, client…"></div><div class="row-actions"><button class="btn primary sm" data-account="add-confirm">Sign in with Cloudflare</button></div></div>';q('#new-account-label').focus();return}if(action==='add-confirm')return startLogin({label:q('#new-account-label').value});if(action==='relogin')return startLogin({accountId:id});if(action==='rename'){const box=el.closest('.account');if(box.querySelector('.rename'))return;const row=document.createElement('div');row.className='row-actions rename';row.innerHTML='<input maxlength="60" aria-label="New account name" style="flex:1"><button class="btn primary sm" data-account="rename-save" data-id="'+esc(id)+'">Save</button>';box.append(row);const input=row.querySelector('input');input.value=box.querySelector('b').textContent.replace(/ · default$/,'');input.focus();return}if(action==='rename-save'){const label=el.parentElement.querySelector('input').value;await api('/api/accounts/'+encodeURIComponent(id)+'/rename',{method:'POST',body:JSON.stringify({label})})}else if(action==='remove'){if(!confirm('Remove this account from the app? The copied certificate is deleted; Cloudflare resources are not touched.'))return;await api('/api/accounts/'+encodeURIComponent(id)+'/remove',{method:'POST',body:'{}'})}else{const r=await api('/api/accounts/'+encodeURIComponent(id)+'/'+action,{method:'POST',body:'{}'});if(action==='verify')toast(r.ok?'Account verified: '+r.tunnelCount+' tunnel(s) visible':(r.error&&r.error.summary)||'Verification failed',r.ok?'':'error')}accountsCache=null;renderSettings()}
-async function saveSetting(el){const key=el.dataset.setting;const value=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;try{await api('/api/settings',{method:'POST',body:JSON.stringify({[key]:value})});toast('Saved')}catch(e){toast(e.message,'error');renderSettings()}}
+${settingsPanelScript}
 
 /* ---------- events ---------- */
 document.addEventListener('click',async e=>{
@@ -496,15 +539,15 @@ document.addEventListener('click',async e=>{
   if(t.dataset.action==='doctor')return doctor(true);
   if(t.dataset.action==='dns-flush'){e.preventDefault();return flushDns(t)}
   if(t.dataset.dnsCheck){closeMenus();return checkDns(t.dataset.dnsCheck,t)}
-  if(t.dataset.action==='start-all'||t.dataset.action==='stop-all'){t.disabled=true;try{await api('/api/projects/'+t.dataset.action,{method:'POST',body:'{}'})}catch(err){toast(err.message,'error')}return load()}
+  if(t.dataset.action==='start-all'||t.dataset.action==='stop-all')return runBulkCommand(t.dataset.action);
   if(t.dataset.action==='details'&&t.dataset.project){closeMenus();return toggleDetails(t.dataset.project)}
   if(t.dataset.action==='edit'&&t.dataset.project)return openEdit(t.dataset.project,q('[data-row-menu="'+CSS.escape(t.dataset.project)+'"]'));
   if(t.id==='edit-save'){e.preventDefault();return saveEdit()}
   if(t.dataset.project&&t.dataset.command){closeMenus();return runCommand(t.dataset.project,t.dataset.command)}
 });
-document.addEventListener('click',async e=>{const el=e.target.closest?.('[data-action="settings"],[data-open-settings],[data-settings-tab],[data-close-settings],[data-account],[data-import],[data-import-all],[data-update],[data-autostart-repair],[data-service]');if(!el)return;if(el.matches('[data-close-settings]')){closeSettings();return}e.preventDefault();try{if(el.dataset.action==='settings')return openSettings('general',el);if(el.dataset.openSettings){if(q('#wizard').classList.contains('open')&&!running)closeWizard();return openSettings(el.dataset.openSettings,el)}if(el.dataset.settingsTab){settingsTab=el.dataset.settingsTab;return renderSettings()}if(el.dataset.account)return accountAction(el.dataset.account,el.dataset.id,el);if(el.dataset.import){await api('/api/accounts/import',{method:'POST',body:JSON.stringify({candidateId:el.dataset.import})});toast('Account imported');accountsCache=null;return renderSettings()}if(el.hasAttribute('data-import-all')){for(const b of qa('[data-import]'))await api('/api/accounts/import',{method:'POST',body:JSON.stringify({candidateId:b.dataset.import})});toast('Accounts imported');accountsCache=null;return renderSettings()}if(el.dataset.update==='check'){el.disabled=true;await api('/api/updates/check',{method:'POST',body:'{}'});return renderSettings()}if(el.dataset.update==='install'){if(!confirm('Install the update now? Running tunnels restart and reconnect in a few seconds.'))return;el.disabled=true;await api('/api/updates/install',{method:'POST',body:'{}'});toast('Update installed. Reconnecting…');setTimeout(()=>location.reload(),6000);return}if(el.hasAttribute('data-autostart-repair')){await api('/api/autostart',{method:'POST',body:JSON.stringify({enabled:true})});toast('Launch at login repaired');return renderSettings()}if(el.dataset.service==='shutdown'){if(!confirm('Stop the background service? All running tunnels will stop.'))return;await api('/api/daemon/shutdown',{method:'POST',body:'{}'});toast('Background service stopped')}}catch(err){toast(err.message,'error');renderSettings()}});
+document.addEventListener('submit',async e=>{if(e.target.dataset.relinkProject){e.preventDefault();await relinkProject(e.target)}});
 document.addEventListener('input',e=>{const el=e.target;if(el.name==='tunnelName'){const clean=el.value.toLowerCase().replace(/[^a-z0-9-]/g,'-');if(clean!==el.value)el.value=clean;el.dataset.edited='true'}if(el.name==='displayName'){const tunnel=q('[name=tunnelName]');if(tunnel&&!tunnel.dataset.edited)tunnel.value=slug(el.value)}if(el.getAttribute('aria-invalid')==='true'){el.setAttribute('aria-invalid','false');el.parentElement.querySelector('.field-error')?.remove()}});
-document.addEventListener('change',async e=>{const el=e.target;try{if(el.dataset.setting)return saveSetting(el);if(el.hasAttribute('data-autostart')){await api('/api/autostart',{method:'POST',body:JSON.stringify({enabled:el.checked})});toast(el.checked?'Launch at login turned on':'Launch at login turned off');return renderSettings()}if(el.dataset.autostartProject){await api('/api/projects/'+encodeURIComponent(el.dataset.autostartProject)+'/settings',{method:'POST',body:JSON.stringify({autoStart:el.checked})});toast(el.checked?'Starts with the service':'Auto-start off');const p=projects.find(x=>x.id===el.dataset.autostartProject);if(p)p.autoStart=el.checked;return}if(el.dataset.projectAccount){const id=el.dataset.projectAccount;const body={accountId:el.value};try{await api('/api/projects/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify(body)})}catch(err){if(!/Confirm/.test(err.message))throw err;if(!confirm(err.message+' Continue?')){el.value=el.dataset.current;return}await api('/api/projects/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify({...body,confirmNewTunnel:true})})}toast('Account updated. Start the project to create its tunnel there.');load()}}catch(err){toast(err.message,'error');if(el.type==='checkbox')el.checked=!el.checked;if(el.dataset.projectAccount)el.value=el.dataset.current}});
+document.addEventListener('change',async e=>{const el=e.target;try{if(el.dataset.setting)return saveSetting(el);if(el.hasAttribute('data-autostart'))return changeAutostart(el);if(el.dataset.autostartProject){await api('/api/projects/'+encodeURIComponent(el.dataset.autostartProject)+'/settings',{method:'POST',body:JSON.stringify({autoStart:el.checked})});toast(el.checked?'Starts with the service':'Auto-start off');const p=projects.find(x=>x.id===el.dataset.autostartProject);if(p)p.autoStart=el.checked;return}if(el.dataset.projectAccount){const id=el.dataset.projectAccount;const body={accountId:el.value};try{await api('/api/projects/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify(body)})}catch(err){if(!/Confirm/.test(err.message))throw err;if(!confirm(err.message+' Continue?')){el.value=el.dataset.current;return}await api('/api/projects/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify({...body,confirmNewTunnel:true})})}toast('Account updated. Start the project to create its tunnel there.');load()}}catch(err){toast(err.message,'error');if(el.type==='checkbox')el.checked=!el.checked;if(el.dataset.projectAccount)el.value=el.dataset.current}});
 document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(openMenu){const owner=openMenu.previousElementSibling;closeMenus();owner?.focus?.();return}if(q('#edit').classList.contains('open')){closeEdit();return}if(q('#wizard').classList.contains('open')&&!running)closeWizard();else if(q('#settings').classList.contains('open'))closeSettings()});
 document.addEventListener('keydown',e=>{if(!openMenu||!['ArrowDown','ArrowUp'].includes(e.key))return;const items=qa('button',openMenu);const index=items.indexOf(document.activeElement);const nextIndex=(index+(e.key==='ArrowDown'?1:-1)+items.length)%items.length;items[nextIndex].focus();e.preventDefault()});
 
@@ -513,13 +556,18 @@ api('/api/session').then(x=>{token=x.confirmationToken;load().then(connectStream
 /* Refresh every 10s, or every 2s while a tunnel is starting; the delay is chosen after each load. */
 function setText(el,value){if(el&&el.textContent!==value)el.textContent=value}
 /* Updates arrive from /api/stream only when something changes. Polling is a fallback while the stream is down. */
-let streamLive=false;
+let streamLive=false,streamRenderPending=false;
+function renderStreamProjects(){
+  if(!streamRenderPending||openMenu)return;
+  streamRenderPending=false;
+  render();
+}
 function connectStream(){
   if(!window.EventSource)return schedulePoll();
   const source=new EventSource('/api/stream');
   source.addEventListener('open',()=>{streamLive=true});
   source.addEventListener('error',()=>{streamLive=false;schedulePoll()});
-  source.addEventListener('projects',event=>{try{projects=JSON.parse(event.data).projects||[];if(!openMenu)render()}catch{}});
+  source.addEventListener('projects',event=>{try{projects=JSON.parse(event.data).projects||[];streamRenderPending=true;renderStreamProjects()}catch{}});
 }
 function schedulePoll(){clearTimeout(schedulePoll.timer);if(streamLive)return;schedulePoll.timer=setTimeout(async()=>{if(streamLive)return;if(!document.hidden&&!Object.keys(busy).length&&!openMenu)await load();schedulePoll()},projects.some(p=>p.status==='Starting')?2000:10000)}
 /* Connector logs are not part of the stream; refresh them every 5s only while a Details panel is open. */

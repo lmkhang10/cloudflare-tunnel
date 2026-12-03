@@ -64,10 +64,17 @@ test('prints the bare version for update verification', async () => {
   assert.equal(result.output.trim(), packageJson.version);
 });
 
-test('routes lifecycle commands to the running background service', async () => {
+test('routes lifecycle and DNS commands to the running background service', async () => {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-cli-daemon-'));
   const calls = [];
-  const service = { getProject: async id => { calls.push(['status', id]); return { id, via: 'daemon' }; }, stop: async id => { calls.push(['stop', id]); } };
+  const service = {
+    getProject: async id => { calls.push(['status', id]); return { id, via: 'daemon' }; },
+    stop: async id => { calls.push(['stop', id]); },
+    start: async id => { calls.push(['start', id]); return { state: 'failed', error: { code: 'ORIGIN_DOWN' } }; },
+    prepareQuick: async input => { calls.push(['prepare', input.projectPath]); return { id: 'plan', confirmations: [] }; },
+    execute: async () => ({ state: 'succeeded' }),
+    flushDnsCache: async () => { calls.push(['flush-dns']); return { flushed: true }; },
+  };
   const server = createServer({ service, sessionToken: 'cli-token', version: 'test', daemon: { pid: process.pid, startedAt: 'now', shutdown: async () => ({}), installUpdate: async () => ({}) } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
@@ -77,16 +84,61 @@ test('routes lifecycle commands to the running background service', async () => 
     assert.equal(status.code, 0, status.output);
     assert.match(status.output, /"via": "daemon"/);
     await runCli(['stop', '--project', 'p1'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir });
-    assert.deepEqual(calls, [['status', 'p1'], ['stop', 'p1']]);
+    const started = await runCli(['start', '--project', 'p1', '--json'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir });
+    assert.equal(started.code, 1, started.output);
+    assert.equal(JSON.parse(started.output).error.code, 'ORIGIN_DOWN');
+    const flush = await runCli(['dns', 'flush', '--json'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir });
+    assert.equal(flush.code, 0, flush.output);
+    assert.deepEqual(JSON.parse(flush.output), { flushed: true });
+    const quick = await runCli(['quick', '--url', 'http://127.0.0.1:8000', '--path', 'src', '--yes', '--json'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir });
+    assert.equal(quick.code, 0, quick.output);
+    assert.equal(JSON.parse(quick.output).state, 'succeeded');
+    assert.deepEqual(calls, [['status', 'p1'], ['stop', 'p1'], ['start', 'p1'], ['flush-dns'], ['prepare', path.resolve('src')]]);
   } finally { server.close(); await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test('the terminal wizard can select a saved project and display its status', async () => {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { runWizard } from './dist/cli/wizard.js';
+    await runWizard({
+      listProjects: async () => [{ id: 'p1', displayName: 'Shop', status: 'Stopped' }],
+      getProject: async id => ({ id, status: 'Stopped' }),
+    });
+  `], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const prompts = [['Choose [1-4]:', '3\n'], ['Choose a project:', '1\n'], ['Action [start/stop/retry/status]', '\n']];
+  let output = '';
+  child.stdout.on('data', chunk => {
+    output += chunk;
+    if (prompts[0] && output.includes(prompts[0][0])) child.stdin.write(prompts.shift()[1]);
+  });
+  child.stderr.on('data', chunk => { output += chunk; });
+  const code = await new Promise(resolve => child.on('close', resolve));
+  assert.equal(code, 0, output);
+  assert.match(output, /"id": "p1"/);
 });
 
 test('validates settings from the command line', async () => {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-cli-settings-'));
   try {
+    const missing = await runCli(['settings', 'get', 'doesNotExist'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir });
+    assert.equal(missing.code, 1);
+    assert.match(missing.output, /Unknown setting/);
     const bad = await runCli(['settings', 'set', 'protocol', 'udp'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir });
     assert.equal(bad.code, 1); assert.match(bad.output, /auto, quic, http2/);
     const good = await runCli(['settings', 'set', 'protocol', 'http2'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir });
     assert.equal(good.code, 0); assert.match(good.output, /"protocol": "http2"/);
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test('rejects invalid create flags during preview without trying to launch the wizard', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-cli-preview-'));
+  try {
+    const env = { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir };
+    const profile = await runCli(['quick', '--url', 'http://127.0.0.1:8000', '--profile', 'laravle', '--dry-run'], env);
+    assert.equal(profile.code, 1, profile.output);
+    assert.match(profile.output, /custom or laravel/);
+    const missing = await runCli(['create', '--url', 'http://127.0.0.1:8000', '--dry-run'], env);
+    assert.equal(missing.code, 1, missing.output);
+    assert.match(missing.output, /--name.*--hostname/);
   } finally { await rm(dataDir, { recursive: true, force: true }); }
 });

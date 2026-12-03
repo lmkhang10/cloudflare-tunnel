@@ -4,16 +4,17 @@ import { ActivityFeed, ConnectorWatchdog } from '../dist/index.js';
 
 function harness({ autoRestartOnCrash = true, maxRestartAttempts = 2, startResult = { state: 'succeeded' } } = {}) {
   let listener; const timers = []; const starts = []; const feed = new ActivityFeed();
+  const settings = { autoRestartOnCrash, maxRestartAttempts, notifyOnDisconnect: true };
   const watchdog = new ConnectorWatchdog({
     onExit: fn => { listener = fn; return () => { listener = undefined; }; },
     projectIdForKey: key => key === 'quick:p1' ? 'p1' : undefined,
     projectName: () => 'Shop',
     start: async id => { starts.push(id); return typeof startResult === 'function' ? startResult() : startResult; },
-    settings: () => ({ autoRestartOnCrash, maxRestartAttempts, notifyOnDisconnect: true }),
+    settings: () => settings,
     feed, log: () => undefined,
     setTimer: (callback, ms) => { timers.push({ callback, ms }); return timers.length; }, clearTimer: () => undefined, now: () => 1_000,
   });
-  return { exit: exit => listener?.(exit), timers, starts, feed, watchdog };
+  return { exit: exit => listener?.(exit), timers, starts, feed, settings, watchdog };
 }
 
 test('ignores requested stops and restarts unexpected exits with backoff', async () => {
@@ -28,6 +29,14 @@ test('ignores requested stops and restarts unexpected exits with backoff', async
   assert.equal(h.timers[1].ms, 15_000);
   const types = h.feed.list().events.map(event => event.type);
   assert.deepEqual(types, ['connector-failed', 'connector-restarted', 'connector-failed']);
+});
+
+test('skips a scheduled restart when automatic restart is turned off', async () => {
+  const h = harness();
+  h.exit({ key: 'quick:p1', state: 'failed', code: 1, expected: false });
+  h.settings.autoRestartOnCrash = false;
+  await h.timers[0].callback();
+  assert.deepEqual(h.starts, []);
 });
 
 test('gives up after the configured attempts and respects the off switch', async () => {

@@ -98,7 +98,9 @@ export class CloudflaredAdapter {
   async deleteTunnel(tunnel: string): Promise<Result<{ deleted: true; alreadyGone: boolean }>> {
     const result = await this.tunnel(['delete', '-f', tunnel]);
     if (result.exitCode === 0) return { ok: true, value: { deleted: true, alreadyGone: false } };
-    if (/not found|does not exist|doesn't exist/i.test(result.stderr)) return { ok: true, value: { deleted: true, alreadyGone: true } };
+    const missingTunnel = /\btunnel(?: [0-9a-f-]{36})? (?:not found|does not exist|doesn't exist|has already been deleted)\b/i;
+    const missingTunnelLookup = /\b(?:can't get tunnel information|error deleting tunnel)[^\r\n]*:\s*not found\s*$/im;
+    if (missingTunnel.test(result.stderr) || missingTunnelLookup.test(result.stderr)) return { ok: true, value: { deleted: true, alreadyGone: true } };
     return this.failure(result);
   }
 

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 /** Electron is downloaded on first `cftunnel tray`, not with the CLI, so the npm package stays small. */
 export const ELECTRON_VERSION = '44.4.5';
+const TRAY_STARTUP_GRACE_MS = 750;
 
 export interface RuntimeStatus { installed: boolean; current: boolean; version?: string; binary?: string; expected: string; }
 
@@ -44,12 +45,22 @@ export function installRuntime(options: { runtimeDir: string; nodePath: string; 
 }
 
 /** Starts the tray detached; Electron's single-instance lock turns a second launch into "open the window". */
-export function launchTray(options: { binary: string; dataDir: string; nodePath: string; cliPath: string; openWindow?: boolean; appBinary?: string; env?: NodeJS.ProcessEnv }): void {
+export async function launchTray(options: { binary: string; dataDir: string; nodePath: string; cliPath: string; openWindow?: boolean; appBinary?: string; env?: NodeJS.ProcessEnv }): Promise<void> {
   const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env), CFTUNNEL_NODE: options.nodePath, CFTUNNEL_CLI: options.cliPath, CLOUDFLARE_TUNNEL_KIT_DATA_DIR: options.dataDir };
   delete env.ELECTRON_RUN_AS_NODE;
   const flags = options.openWindow ? ['--open-window'] : ['--background'];
   // The installed .app carries its own entry point; a bare runtime needs the main script path.
   const useApp = Boolean(options.appBinary && existsSync(options.appBinary));
-  const child = spawn(useApp ? options.appBinary! : options.binary, useApp ? flags : [desktopMainPath(), ...flags], { detached: true, stdio: 'ignore', env });
-  child.unref();
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(useApp ? options.appBinary! : options.binary, useApp ? flags : [desktopMainPath(), ...flags], { detached: true, stdio: 'ignore', env });
+    // macOS can start the process and then abort it during runtime or signature validation.
+    const startup = setTimeout(() => { child.unref(); resolve(); }, TRAY_STARTUP_GRACE_MS);
+    child.once('error', error => { clearTimeout(startup); reject(error); });
+    child.once('exit', (code, signal) => {
+      clearTimeout(startup);
+      // A second Electron instance exits successfully after handing off to the existing tray.
+      if (code === 0) resolve();
+      else reject(new Error(`The menu bar app exited during launch (${signal ?? `exit ${code}`}).`));
+    });
+  });
 }

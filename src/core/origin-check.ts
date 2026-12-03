@@ -48,8 +48,8 @@ export async function checkOrigin(localUrl: string, options: { timeoutMs?: numbe
       if (tcpFallback && await connectImpl(current, timeoutMs)) return { reachable: true, warning: issue('ORIGIN_SLOW', `The local service accepted the connection but did not respond within ${Math.round(timeoutMs / 1000)}s.`, 'The tunnel starts anyway; check the application if requests stay slow.') };
       return { reachable: false, error: issue('ORIGIN_TIMEOUT', 'The local service did not respond before the timeout.', 'Verify the local URL and that the application is responsive.') };
     }
+    if (/cert|TLS|SSL|UNABLE_TO_VERIFY_LEAF_SIGNATURE/i.test(message)) return { reachable: false, error: issue('ORIGIN_TLS_INVALID', 'The local HTTPS certificate could not be verified.', 'Configure the local application to use a trusted certificate.') };
     if (/ECONNREFUSED|fetch failed/i.test(message)) return { reachable: false, error: issue('ORIGIN_CONNECTION_REFUSED', 'The local service refused the connection.', 'Start the local application and verify its host and port.') };
-    if (/certificate|TLS|SSL/i.test(message)) return { reachable: false, error: issue('ORIGIN_TLS_INVALID', 'The local HTTPS certificate could not be verified.', 'Use a trusted local certificate or explicitly choose the advanced insecure-origin option.') };
     return { reachable: false, error: issue('ORIGIN_UNREACHABLE', 'The local service could not be reached.', 'Verify the local URL and inspect the application logs.') };
   }
 }
