@@ -19,7 +19,12 @@ Built and maintained by [Field Tech Vietnam](https://field.vn).
 - **Real health**: each connector gets its own cloudflared metrics port, so the dashboard shows whether it is actually connected to Cloudflare, and the background service restarts connectors that hang or lose their connection.
 - **Works with dev servers**: set the Host header, the local TLS server name, or allow `myapp.test` / `host.docker.internal` origins (Vite, Valet, Herd, Docker).
 - **Share privately**: limit a Quick Tunnel to listed emails or `*@company.com` with a one-time PIN (cloudflared 2026.9.2+).
-- **Offline page and traffic numbers** for custom domains: your own "back soon" page instead of a Cloudflare error while the tunnel is down, and requests, errors and data per hostname from Cloudflare's analytics.
+- **Cloudflare Access** for custom domains: an email PIN login in front of the hostname, and service tokens for CI and other machines.
+- **SSH, RDP and other TCP services** over a custom domain, reached with `cftunnel connect`.
+- **Private networks over WARP**: route a home or office range (a NAS, a router, a database) through a tunnel.
+- **Offline page, no-cache switch and traffic numbers** for custom domains: your own "back soon" page instead of a Cloudflare error while the tunnel is down, a switch that stops Cloudflare caching a hostname while you develop, and requests, errors and data per hostname from Cloudflare's analytics.
+- **Health alerts in Telegram** from Cloudflare itself, so they arrive even when this computer is asleep or off.
+- **Doctor with one-click repairs**: checks this computer and what was set up in Cloudflare, and the dashboard fixes most problems it finds with one button.
 - **Scriptable CLI**: `cftunnel list`, `cftunnel url` (with a QR code for phones), `cftunnel logs -f`; commands find the project from the current folder.
 
 ## Requirements
@@ -63,15 +68,36 @@ cftunnel account login --label work
 cftunnel account list
 ```
 
-Signing in never replaces `~/.cloudflared/cert.pem`. When you create a tunnel, choose the account that manages the hostname's domain.
+Signing in never replaces `~/.cloudflared/cert.pem`. When you create a tunnel, choose the account that manages the hostname's domain. Commands that take an account accept its id, its label, or the first few characters of its id.
+
+### The API token
+
+Tunnels and DNS only need the certificate from `cftunnel account login`. The features below also need an [API token](https://dash.cloudflare.com/profile/api-tokens), because the certificate's own token cannot manage Access, Workers, Cache Rules, analytics or notifications. Create one **Custom token** per account with the permissions of the features you use:
+
+| Feature | Account permissions | Zone permissions |
+| --- | --- | --- |
+| [Cloudflare Access](#protect-a-custom-domain-with-cloudflare-access) | Access: Apps and Policies → Edit, Access: Service Tokens → Edit | |
+| [Telegram alerts](#tunnel-health-alerts-in-telegram) | Notifications → Edit | |
+| [Offline page](#an-offline-page-when-the-tunnel-is-down) | Workers Scripts → Edit | Workers Routes → Edit, Zone → Read |
+| [No cache](#turn-off-cloudflares-cache-while-developing) | | Cache Rules → Edit, Zone → Read, Cache Purge → Purge (optional) |
+| [Traffic numbers](#traffic-numbers) | | Analytics → Read, Zone → Read |
+
+Under **Zone Resources**, include the zones of your custom domains (or all zones). Then save the token:
+
+```bash
+cftunnel account token set work      # asks for the token without showing it, then checks each feature
+cftunnel account token status work   # ✓ or ✗ for each feature
+cftunnel account token clear work
+```
+
+The token is read from the terminal, never from the dashboard, and kept in an owner-only file next to the account's certificate. `CLOUDFLARE_API_TOKEN` takes precedence when set. `token status` only reads from Cloudflare, so a token that can read but not edit something still shows ✓ there; the first change you make tells you which permission is missing.
 
 ## Protect a custom domain with Cloudflare Access
 
 A custom domain is public by default. Cloudflare Access puts a login in front of it; the [Zero Trust Free plan](https://www.cloudflare.com/plans/zero-trust-services/) covers up to 50 users.
 
 1. In Zero Trust, choose a team name and the Free plan once, and turn on **One-time PIN** under **Settings → Authentication**.
-2. [Create an API token](https://dash.cloudflare.com/profile/api-tokens) with the account permissions **Access: Apps and Policies → Edit** and **Access: Service Tokens → Edit**. The token inside `cert.pem` only covers tunnels and DNS.
-3. Save it for the account. It is read from the terminal, checked with Cloudflare, and kept in an owner-only file; `CLOUDFLARE_API_TOKEN` takes precedence when set.
+2. Give the account's [API token](#the-api-token) the account permissions **Access: Apps and Policies → Edit** and **Access: Service Tokens → Edit**, and save it.
 
 ```bash
 cftunnel account token set work
@@ -112,12 +138,27 @@ A browser window opens for the Access login. Scripts can use a service token ins
 
 ## Check everything with doctor
 
-`cftunnel doctor --deep` asks Cloudflare whether what this app set up still matches, and prints a fix for each problem. It only reads; nothing is changed. Pass a project to check just that one, and `--json` for scripts (the exit code is 1 when a check fails). The dashboard's **Check Cloudflare** button runs the same checks.
+`cftunnel doctor` checks this computer: Node.js, cloudflared, accounts and launch at login. `cftunnel doctor --deep` also asks Cloudflare whether what this app set up still matches, and prints a fix for each problem. It only reads; nothing is changed. Pass a project to check just that one, and `--json` for scripts (the exit code is 1 when a check fails). When the background service runs, doctor asks it which tunnels are running, so a tunnel it runs is never reported as stale.
+
+In the dashboard, **Run checks** and **Check Cloudflare** run the same checks, and a problem that can be repaired gets a button next to it:
+
+| Problem | Button | Asks first |
+| --- | --- | --- |
+| The tunnel was deleted in Cloudflare | Create it again | Yes |
+| Stopped here, but Cloudflare lists connections | Clean up connections | Yes |
+| Running here, but Cloudflare sees no connection | Restart connector | |
+| No DNS record for the hostname | Create the record | Yes |
+| The hostname points somewhere else | Point it at this tunnel | Yes, and shows the current record |
+| The Access app was deleted | Protect it again | |
+| The offline page route was deleted | Turn it on again | |
+| The no-cache rule was deleted or edited | Add the rule again / Repair the rule | |
+
+Each button runs the same action as the matching command, then checks Cloudflare again. Problems that need a decision, such as a hostname Universal SSL does not cover, keep a written fix instead.
 
 | Per account | Per custom-domain project |
 | --- | --- |
 | Certificate still signs in | Tunnel still exists; stale connections or a connector with no connection |
-| API token works for Access, alerts and offline pages when they are in use | DNS record is a proxied CNAME to this tunnel; hostnames Universal SSL does not cover |
+| API token works for each feature in use (Access, alerts, offline page, no cache, traffic) | DNS record is a proxied CNAME to this tunnel; hostnames Universal SSL does not cover |
 | Telegram alert still exists and its last delivery | Local app (HTTP or TCP) answers |
 | Service tokens in use that expired, expire within 30 days, or were deleted | Access app still exists and One-time PIN is on for email rules |
 | | Offline page route still exists and still runs the offline Worker; the no-cache rule still exists and still bypasses the cache |
@@ -138,7 +179,7 @@ Only private ranges are accepted unless you pass `--allow-public`; loopback and 
 - WARP leaves 10/8, 172.16/12, 192.168/16 and 100.64/10 out of the tunnel by default. Remove your range from **Split Tunnels** in the device profile, or switch it to Include mode with only your range.
 - Every enrolled device can reach the route. Add a Gateway network policy if only some people should.
 
-Deleting the project also deletes its routes.
+A project's routes are listed in its **Details** in the dashboard. Deleting the project also deletes its routes.
 
 ## An offline page when the tunnel is down
 
@@ -146,7 +187,7 @@ When a custom domain's tunnel or app is down, visitors normally get a Cloudflare
 
 The Worker passes every request through to the tunnel unchanged. Only when Cloudflare answers 502, 504 or 530 (the tunnel has no connector, or cloudflared cannot reach the app) does it answer instead: an HTML page for browsers (it reloads itself every 30 seconds), a short text body for API clients, both with status 503 and `Retry-After`.
 
-1. Add to the account's API token the account permission **Workers Scripts → Edit** and the zone permissions **Workers Routes → Edit** and **Zone → Read**, then save it with `cftunnel account token set`.
+1. Give the account's [API token](#the-api-token) the account permission **Workers Scripts → Edit** and the zone permissions **Workers Routes → Edit** and **Zone → Read**, and save it.
 2. Turn it on, optionally with your own text:
 
 ```bash
@@ -182,7 +223,7 @@ The numbers come from the [GraphQL Analytics API](https://developers.cloudflare.
 The background service already restarts connectors that crash or lose Cloudflare, but it cannot warn you when the computer itself is asleep or offline. Cloudflare can: its Tunnel Health Alert (free on every Zero Trust plan) reports Healthy, Degraded, Down and Inactive changes for every tunnel in the account, and cftunnel points it at a Telegram bot.
 
 1. In Telegram, open **@BotFather**, send `/newbot`, and copy the bot token. Send the new bot any message (or add it to a group and post there).
-2. Make sure the account's API token has the account permission **Notifications → Edit** (add it to the token from step 2 above, or create one with only this permission), then save it with `cftunnel account token set`.
+2. Give the account's [API token](#the-api-token) the account permission **Notifications → Edit**, and save it.
 3. Turn alerts on:
 
 ```bash
@@ -211,7 +252,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel diag [PROJECT]` | Save a cloudflared diagnostics zip from the running connector |
 | `cftunnel cleanup [PROJECT]` | Remove stale Cloudflare connections of a custom-domain tunnel |
 | `cftunnel retry [PROJECT] --replace-dns` | Run the full setup again; `--replace-dns` points a hostname that already has a DNS record at this tunnel |
-| `cftunnel account ...` | Manage Cloudflare accounts; `account token set` saves the API token that Access, alerts, the offline page and stats need |
+| `cftunnel account ...` | Manage Cloudflare accounts; `account token set\|status\|clear` manages the [API token](#the-api-token) |
 | `cftunnel access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
 | `cftunnel access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
 | `cftunnel network list\|add\|remove [PROJECT] [CIDR]` | Send a private network through a custom-domain tunnel for WARP clients |
@@ -222,7 +263,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |
-| `cftunnel doctor [PROJECT] [--deep]` | Check Node.js, cloudflared and accounts; `--deep` also checks Cloudflare (see below) |
+| `cftunnel doctor [PROJECT] [--deep] [--json]` | Check Node.js, cloudflared and accounts; `--deep` also checks Cloudflare ([details](#check-everything-with-doctor)) |
 | `cftunnel dns check --project <id>` | Check that this computer resolves a custom domain |
 | `cftunnel dns flush` | Clear the DNS cache (macOS asks for your password) |
 
@@ -253,13 +294,16 @@ Quick Tunnels allow up to 200 requests in flight, do not support Server-Sent Eve
 | Cloudflare account not connected / login expired | **Settings → Accounts → Add account** or **Sign in again**. |
 | Public DNS resolves the hostname but this computer does not | Your computer or network DNS may have cached an earlier answer. Click **Clear DNS cache** on the project, then check again in a few minutes. Restart the browser if it still fails there. |
 | Launch at login points to a missing node | You switched Node versions; click **Repair** in Settings or run `cftunnel autostart enable`. |
+| A feature says the API token is missing a permission | Edit the token in the Cloudflare dashboard (see [the API token](#the-api-token)), save it again with `cftunnel account token set`, and check with `cftunnel account token status`. |
+| Error 1027 on a hostname with the offline page | The account used its 100,000 free Worker requests for the day. Turn the offline page off for busy hostnames, or set the route to **Fail open**. |
+| Something set up earlier stopped working | Run `cftunnel doctor --deep` or **Check Cloudflare** in the dashboard; most problems have a repair button. |
 
 `cftunnel daemon status` shows where the logs are kept. `cftunnel logs PROJECT` prints a project's connector log, and `cftunnel diag PROJECT` collects a diagnostics zip to attach to a bug report.
 
 ## Privacy and security
 
 - The dashboard and API only listen on `127.0.0.1` and reject requests for other hosts.
-- Certificates and the optional Access API token are stored per account with owner-only permissions; secrets are redacted from logs. Service token secrets are printed once and never stored.
+- Certificates and the optional API token are stored per account with owner-only permissions, never in the database and never sent to the dashboard; secrets are redacted from logs. Service token secrets are printed once and never stored, and the Telegram bot token is kept only by Cloudflare.
 - If the system cannot resolve a custom hostname, the diagnostic may query Cloudflare or Google Public DNS for that hostname. The optional daily update check contacts npm and GitHub. No telemetry is sent.
 
 ## Development
@@ -270,7 +314,7 @@ npm test
 node dist/cli/main.js          # run the local build
 ```
 
-Publish with `make publish` after bumping the version in `package.json`.
+Publish with `make publish` after bumping the version in `package.json`, or `make release BUMP=patch|minor|major` to bump, publish and push the tag in one step.
 
 ## Built by Field Tech
 
