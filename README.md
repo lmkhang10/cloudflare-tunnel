@@ -16,6 +16,10 @@ Built and maintained by [Field Tech Vietnam](https://field.vn).
 - **Multiple Cloudflare accounts**: each project uses its own account.
 - **Runs in the background**: tunnels can start at login, restart after a crash, and come back after an update.
 - **Safe by default**: every change is reviewed before it runs, existing DNS records are never replaced without asking, and the UI only listens on `127.0.0.1`.
+- **Real health**: each connector gets its own cloudflared metrics port, so the dashboard shows whether it is actually connected to Cloudflare, and the background service restarts connectors that hang or lose their connection.
+- **Works with dev servers**: set the Host header, the local TLS server name, or allow `myapp.test` / `host.docker.internal` origins (Vite, Valet, Herd, Docker).
+- **Share privately**: limit a Quick Tunnel to listed emails or `*@company.com` with a one-time PIN (cloudflared 2026.9.2+).
+- **Scriptable CLI**: `cftunnel list`, `cftunnel url` (with a QR code for phones), `cftunnel logs -f`; commands find the project from the current folder.
 
 ## Requirements
 
@@ -69,8 +73,15 @@ Signing in never replaces `~/.cloudflared/cert.pem`. When you create a tunnel, c
 | `cftunnel tray` | Start the menu bar app |
 | `cftunnel daemon start\|stop\|restart\|status` | Manage the background service |
 | `cftunnel autostart enable\|disable\|status` | Start the service at login (macOS) |
-| `cftunnel start\|stop\|restart\|status --project <id>` | Control a saved project |
-| `cftunnel retry --project <id> --replace-dns` | Point a hostname that already has a DNS record at this tunnel |
+| `cftunnel list [--json]` | Saved projects with status and public URL |
+| `cftunnel start\|stop\|restart\|status [PROJECT]` | Control a saved project. `PROJECT` is an id, an id prefix, a name, or a folder; inside a project folder you can leave it out |
+| `cftunnel url [PROJECT] [--qr]` | Print the public URL, or a QR code to open it on a phone |
+| `cftunnel logs [PROJECT] [-f]` | Connector log, kept across restarts |
+| `cftunnel edit [PROJECT] --url URL` | Change a project; also takes the origin options below |
+| `cftunnel delete [PROJECT] [--local-only]` | Delete a project (custom domains also lose their tunnel and DNS record unless `--local-only`) |
+| `cftunnel diag [PROJECT]` | Save a cloudflared diagnostics zip from the running connector |
+| `cftunnel cleanup [PROJECT]` | Remove stale Cloudflare connections of a custom-domain tunnel |
+| `cftunnel retry [PROJECT] --replace-dns` | Run the full setup again; `--replace-dns` points a hostname that already has a DNS record at this tunnel |
 | `cftunnel account ...` | Manage Cloudflare accounts |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |
@@ -79,6 +90,21 @@ Signing in never replaces `~/.cloudflared/cert.pem`. When you create a tunnel, c
 | `cftunnel dns flush` | Clear the DNS cache (macOS asks for your password) |
 
 Run `cftunnel help` for every option.
+
+### Dev servers, HTTPS and private sharing
+
+`quick`, `create` and `edit` accept origin options (the dashboard has them under **Advanced**):
+
+```bash
+# Vite / Next.js reject unknown Host headers
+cftunnel quick --url http://127.0.0.1:5173 --host-header localhost
+# Laravel Valet / Herd site with a local certificate
+cftunnel quick --url https://shop.test --allow-private-network --tls-name shop.test
+# Only these people can open the URL (one-time PIN by email, cloudflared 2026.9.2+)
+cftunnel quick --url http://127.0.0.1:8000 --allow-email "alice@example.com,*@company.com"
+```
+
+Quick Tunnels allow up to 200 requests in flight, do not support Server-Sent Events, and get a new URL on every start. Use a custom domain for webhooks that need a stable URL. A custom domain is public unless you add a [Cloudflare Access application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for its hostname.
 
 ## Troubleshooting
 
@@ -91,7 +117,7 @@ Run `cftunnel help` for every option.
 | Public DNS resolves the hostname but this computer does not | Your computer or network DNS may have cached an earlier answer. Click **Clear DNS cache** on the project, then check again in a few minutes. Restart the browser if it still fails there. |
 | Launch at login points to a missing node | You switched Node versions; click **Repair** in Settings or run `cftunnel autostart enable`. |
 
-`cftunnel daemon status` shows where the logs are kept.
+`cftunnel daemon status` shows where the logs are kept. `cftunnel logs PROJECT` prints a project's connector log, and `cftunnel diag PROJECT` collects a diagnostics zip to attach to a bug report.
 
 ## Privacy and security
 
