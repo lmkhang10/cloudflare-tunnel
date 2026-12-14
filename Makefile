@@ -38,6 +38,7 @@ setup: ## Cài dependency và build
 global: build ## Đóng gói và cài CLI global từ source hiện tại
 	$(NPM) pack
 	$(NPM) install --global ./cloudflare-tunnel-kit-$(shell node -p "require('./package.json').version").tgz
+	rm -f ./cloudflare-tunnel-kit-*.tgz
 
 build: ## Build package
 	$(NPM) run build
