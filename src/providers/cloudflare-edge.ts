@@ -2,6 +2,13 @@ const API = 'https://api.cloudflare.com/client/v4';
 
 export interface WorkerRoute { id: string; pattern: string; script?: string; }
 export interface TrafficGroup { count: number; status?: number; hour?: string; }
+import type { HostnameRoute, WarpProfile } from '../core/private-network.js';
+
+function hostnameRoute(value: any): HostnameRoute {
+  if (!value?.id) throw new EdgeApiError('Cloudflare did not return the hostname route.', 200);
+  return { id: String(value.id), hostname: String(value.hostname ?? ''), tunnelId: String(value.tunnel_id ?? ''), tunnelName: value.tunnel_name ? String(value.tunnel_name) : undefined, comment: String(value.comment ?? ''), createdAt: value.created_at ? String(value.created_at) : undefined };
+}
+
 export interface ZoneInfo { id: string; name: string; plan?: string; planName?: string; }
 export type WafPhase = 'http_request_firewall_custom' | 'http_ratelimit';
 export interface ZoneRule { id: string; description: string; expression: string; action: string; enabled: boolean; ratelimit?: { characteristics: string[]; period: number; requestsPerPeriod: number; mitigationTimeout: number }; }
@@ -152,6 +159,38 @@ export class CloudflareEdgeClient {
   async deletePhaseRule(zoneId: string, rulesetId: string, ruleId: string): Promise<void> {
     try { await this.rest('DELETE', `/zones/${encodeURIComponent(zoneId)}/rulesets/${encodeURIComponent(rulesetId)}/rules/${encodeURIComponent(ruleId)}`); }
     catch (error) { if (!(error instanceof EdgeApiError && error.status === 404)) throw this.wafError(error); }
+  }
+
+  /** Hostname routes of a tunnel (Zero Trust → Networks → Routes). Needs Cloudflare Tunnel → Read or Edit. */
+  async hostnameRoutes(tunnelId: string): Promise<HostnameRoute[]> {
+    try {
+      const rows = await this.rest('GET', `/accounts/${encodeURIComponent(this.accountTag)}/zerotrust/routes/hostname?tunnel_id=${encodeURIComponent(tunnelId)}&per_page=1000`) as any[];
+      return (Array.isArray(rows) ? rows : []).filter(row => !row.deleted_at && row.tunnel_id === tunnelId).map(hostnameRoute);
+    } catch (error) { throw this.routeError(error); }
+  }
+
+  async addHostnameRoute(hostname: string, tunnelId: string, comment: string): Promise<HostnameRoute> {
+    try { return hostnameRoute(await this.rest('POST', `/accounts/${encodeURIComponent(this.accountTag)}/zerotrust/routes/hostname`, { hostname, tunnel_id: tunnelId, comment })); }
+    catch (error) { throw this.routeError(error); }
+  }
+
+  async deleteHostnameRoute(id: string): Promise<void> {
+    try { await this.rest('DELETE', `/accounts/${encodeURIComponent(this.accountTag)}/zerotrust/routes/hostname/${encodeURIComponent(id)}`); }
+    catch (error) { if (!(error instanceof EdgeApiError && error.status === 404)) throw this.routeError(error); }
+  }
+
+  /** The default WARP device profile's Local Domain Fallback and Split Tunnels lists. */
+  async warpProfile(): Promise<WarpProfile> {
+    const base = `/accounts/${encodeURIComponent(this.accountTag)}/devices/policy`;
+    const [fallback, exclude, include] = await Promise.all([this.rest('GET', `${base}/fallback_domains`), this.rest('GET', `${base}/exclude`), this.rest('GET', `${base}/include`)]) as any[];
+    const list = (rows: any, key: string) => Array.isArray(rows) ? rows.map(row => String(row?.[key] ?? '')).filter(Boolean) : undefined;
+    const included = list(include, 'address');
+    return { fallbackDomains: list(fallback, 'suffix') ?? [], exclude: list(exclude, 'address'), include: included?.length ? included : undefined };
+  }
+
+  private routeError(error: unknown): unknown {
+    if (error instanceof EdgeApiError && error.forbidden) return new EdgeApiError('The API token cannot manage hostname routes. Edit the token and add the account permission Cloudflare Tunnel → Edit.', error.status, error.codes);
+    return error;
   }
 
   private wafError(error: unknown): unknown {

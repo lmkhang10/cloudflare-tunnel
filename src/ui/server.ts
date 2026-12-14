@@ -81,7 +81,12 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       const offlineView = url.pathname.match(/^\/api\/projects\/([^/]+)\/offline$/);
       if (offlineView) return handle(res, async () => call('offlineStatus', id(offlineView[1])));
       const network = url.pathname.match(/^\/api\/projects\/([^/]+)\/network$/);
-      if (network) return handle(res, () => call('listNetworkRoutes', id(network[1])));
+      if (network) return handle(res, async () => {
+        const result = await call('listNetworkRoutes', id(network[1]));
+        // Hostname routes need an API token; without one the CIDR routes still show.
+        const hostnames = await Promise.resolve().then(() => call('listHostnameRoutes', id(network[1]))).then((value: any) => value.routes, () => []);
+        return { ...result, hostnames };
+      });
       if (url.pathname === '/api/quota') return handle(res, async () => call('quota'));
       const wafView = url.pathname.match(/^\/api\/projects\/([^/]+)\/waf$/);
       if (wafView) return handle(res, async () => call('wafStatus', id(wafView[1])));

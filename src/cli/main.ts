@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import { createServer as netServer } from 'node:net';
 import { accessTcpArgs, clientHint, sshConfigSnippet } from '../core/tcp-origin.js';
 import { formatBytes } from '../core/offline-page.js';
+import { isRouteHostname } from '../core/private-network.js';
 
 const args = process.argv.slice(2); const command = args[0] ?? 'launch';
 // Foreground commands spawn cloudflared too; give it the system resolver like the daemon does.
@@ -99,9 +100,11 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel doctor [PROJECT] [--deep] [--json]
                               Check this computer; --deep (or a PROJECT) also asks Cloudflare about accounts, API token,
                               tunnels, DNS records, Access apps, alerts, service tokens, offline pages, no-cache rules and network routes. Read only.
-  cftunnel network list|add|remove [PROJECT] [CIDR] [--vnet NAME] [--allow-public]
-                              Send a private network (such as 192.168.1.0/24) through a custom-domain tunnel, so devices
-                              signed in to WARP for this Zero Trust organization can reach it. remove takes a CIDR or route id.
+  cftunnel network list|add|remove [PROJECT] [CIDR|HOSTNAME] [--vnet NAME] [--allow-public]
+                              Send a private network (such as 192.168.1.0/24) or a private name (such as nas.office.internal)
+                              through a custom-domain tunnel, so devices signed in to WARP for this Zero Trust organization
+                              can reach it. Names need an API token with Cloudflare Tunnel → Edit and must resolve on this
+                              computer. remove takes a CIDR, hostname or route id.
   cftunnel connect HOSTNAME [--port PORT]
                               Reach a TCP custom domain (create one with --url ssh://127.0.0.1:22, tcp://127.0.0.1:5432,
                               rdp://...) on a local port through Cloudflare. --ssh-config prints an ~/.ssh/config entry instead.
@@ -406,7 +409,7 @@ async function accountToken(service: any, action: string, accountId?: string) {
   if (action === 'status') return printTokenFeatures(flag('--offline') ? service.accessTokenStatus(accountId) : await service.checkAccountToken(accountId));
   if (action === 'clear') { const removed = service.clearAccessToken(accountId ?? ''); return console.log(removed ? 'Removed the saved Access API token.' : 'No Access API token was saved for this account.'); }
   if (action !== 'set') throw new Error('Usage: cftunnel account token set|status|clear [ACCOUNT]');
-  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\n  Offline page: Workers Scripts → Edit (account), Workers Routes → Edit and Zone → Read (zone)\n  Traffic numbers: Zone → Read and Analytics → Read (zone)\n  No cache: Cache Rules → Edit and Zone → Read, optionally Cache Purge → Purge (zone)\n  WAF: Zone WAF → Edit and Zone → Read (zone)\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
+  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\n  Offline page: Workers Scripts → Edit (account), Workers Routes → Edit and Zone → Read (zone)\n  Traffic numbers: Zone → Read and Analytics → Read (zone)\n  No cache: Cache Rules → Edit and Zone → Read, optionally Cache Purge → Purge (zone)\n  WAF: Zone WAF → Edit and Zone → Read (zone)\n  Hostname routes (private names for WARP): Cloudflare Tunnel → Edit, optionally Zero Trust → Read (account)\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
   const token = await readSecret('API token: ');
   if (!token) throw new Error('No token was entered.');
   const saved = await service.saveAccountToken(accountId ?? '', token);
@@ -749,16 +752,34 @@ async function networkCommand(sub = 'list') {
   // The CIDR is the last positional; the project is optional and defaults to the current folder.
   const target = sub === 'list' ? undefined : rest.at(-1);
   const reference = sub === 'list' ? rest[0] : rest.length > 1 ? rest[0] : undefined;
-  if (sub !== 'list' && !target) throw new Error(`Usage: cftunnel network ${sub} [PROJECT] ${sub === 'add' ? 'CIDR [--vnet NAME] [--allow-public]' : 'CIDR|ROUTE_ID'}`);
+  if (sub !== 'list' && !target) throw new Error(`Usage: cftunnel network ${sub} [PROJECT] ${sub === 'add' ? 'CIDR|HOSTNAME [--vnet NAME] [--allow-public]' : 'CIDR|HOSTNAME|ROUTE_ID'}`);
   const service = localService();
   try {
     const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
     if (sub === 'list') {
       const { routes } = await service.listNetworkRoutes(projectId);
-      if (flag('--json')) return print(routes);
-      if (!routes.length) return console.log('No network routes. Add one with `cftunnel network add CIDR`.');
-      console.log(`${pad('NETWORK', 22)} ${pad('ROUTE ID', 37)} VIRTUAL NETWORK`);
-      for (const route of routes) console.log(`${pad(route.network, 22)} ${pad(route.id, 37)} ${route.vnetId ?? '-'}`);
+      let hostnames: any[] = []; let hostnameNote: string | undefined;
+      try { hostnames = (await service.listHostnameRoutes(projectId)).routes; } catch (error) { hostnameNote = error instanceof Error ? error.message : String(error); }
+      if (flag('--json')) return print({ routes, hostnames, ...(hostnameNote ? { hostnameError: hostnameNote } : {}) });
+      if (!routes.length && !hostnames.length) console.log('No network routes. Add one with `cftunnel network add CIDR` or `cftunnel network add HOSTNAME`.');
+      if (routes.length) {
+        console.log(`${pad('NETWORK', 22)} ${pad('ROUTE ID', 37)} VIRTUAL NETWORK`);
+        for (const route of routes) console.log(`${pad(route.network, 22)} ${pad(route.id, 37)} ${route.vnetId ?? '-'}`);
+      }
+      if (hostnames.length) {
+        if (routes.length) console.log('');
+        console.log(`${pad('HOSTNAME', 30)} ROUTE ID`);
+        for (const route of hostnames) console.log(`${pad(route.hostname, 30)} ${route.id}`);
+      }
+      if (hostnameNote) console.log(`Hostname routes could not be listed: ${hostnameNote}`);
+      return;
+    }
+    if (sub === 'add' && isRouteHostname(target!)) {
+      const result = await service.addHostnameRoute(projectId, target!);
+      if (flag('--json')) return print(result);
+      console.log(`${result.route.hostname} now goes through this tunnel.`);
+      for (const warning of result.warnings) console.log(`! ${warning}`);
+      console.log(`On each client: install the Cloudflare One (WARP) app, sign in to your Zero Trust team, then open ${result.route.hostname} directly.`);
       return;
     }
     if (sub === 'add') {
@@ -769,8 +790,14 @@ async function networkCommand(sub = 'list') {
       console.log('On each client: install the Cloudflare One (WARP) app, sign in to your Zero Trust team, then reach the IPs directly.');
       return;
     }
-    if (!await confirm(`Remove route ${target}? WARP clients stop reaching that network through this computer.`)) return console.log('Cancelled.');
-    return print(await service.removeNetworkRoute(projectId, target!));
+    if (!await confirm(`Remove route ${target}? WARP clients stop reaching it through this computer.`)) return console.log('Cancelled.');
+    if (isRouteHostname(target!)) return print(await service.removeHostnameRoute(projectId, target!));
+    // A route id could belong to either kind; try the CIDR routes first.
+    try { return print(await service.removeNetworkRoute(projectId, target!)); }
+    catch (error) {
+      if (!/^[0-9a-f-]{36}$/i.test(target!)) throw error;
+      return print(await service.removeHostnameRoute(projectId, target!));
+    }
   } finally { service.close(); }
 }
 

@@ -83,6 +83,7 @@ Tunnels and DNS only need the certificate from `cftunnel account login`. The fea
 | [No cache](#turn-off-cloudflares-cache-while-developing) | | Cache Rules → Edit, Zone → Read, Cache Purge → Purge (optional) |
 | [WAF protection](#block-scanners-countries-and-login-attempts) | | Zone WAF → Edit, Zone → Read |
 | [Traffic numbers](#traffic-numbers) | | Analytics → Read, Zone → Read |
+| [Hostname routes](#by-name-instead-of-ip) | Cloudflare Tunnel → Edit, Zero Trust → Read (optional: checks the WARP settings) | |
 
 Under **Zone Resources**, include the zones of your custom domains (or all zones). Then save the token:
 
@@ -182,7 +183,22 @@ Only private ranges are accepted unless you pass `--allow-public`; loopback and 
 - WARP leaves 10/8, 172.16/12, 192.168/16 and 100.64/10 out of the tunnel by default. Remove your range from **Split Tunnels** in the device profile, or switch it to Include mode with only your range.
 - Every enrolled device can reach the route. Add a Gateway network policy if only some people should.
 
-A project's routes are listed in its **Details** in the dashboard. Deleting the project also deletes its routes.
+### By name instead of IP
+
+A route can also carry one private name, so devices open `nas.office.example` instead of an IP. cloudflared on this computer looks the name up, so it must resolve here (your LAN's DNS, or `/etc/hosts`):
+
+```bash
+cftunnel network add myproject nas.office.example
+cftunnel network remove myproject nas.office.example
+```
+
+This uses Cloudflare's hostname routes, which need an [API token](#the-api-token) with the account permission **Cloudflare Tunnel → Edit**. When you add one, cftunnel reads the default WARP device profile and says what would stop it from working:
+
+- **Local Domain Fallback**: names under a listed suffix are looked up on the device's own network and never reach Gateway. The default list includes `home`, `local`, `lan`, `internal` and `localhost`, so pick a name outside it (a subdomain of a domain you own works) or remove the suffix there.
+- **Split Tunnels**: Gateway answers hostname routes with an address in `100.80.0.0/16`. The default Exclude list has `100.64.0.0/10`, which covers it, so remove it (adding back the parts you still want excluded).
+- Gateway must proxy TCP and UDP (Zero Trust → Settings → Network).
+
+A project's routes, by range and by name, are listed in its **Details** in the dashboard and by `cftunnel network list`. Deleting the project also deletes its routes.
 
 ## An offline page when the tunnel is down
 
@@ -327,7 +343,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel account ...` | Manage Cloudflare accounts; `account token set\|status\|clear` manages the [API token](#the-api-token) |
 | `cftunnel access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
 | `cftunnel access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
-| `cftunnel network list\|add\|remove [PROJECT] [CIDR]` | Send a private network through a custom-domain tunnel for WARP clients |
+| `cftunnel network list\|add\|remove [PROJECT] [CIDR\|HOSTNAME]` | Send a private network, or a private name, through a custom-domain tunnel for WARP clients |
 | `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
 | `cftunnel offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
 | `cftunnel quota [--json]` | How much of Cloudflare's Free limits your custom domains use: WAF and Cache Rules per zone, Worker requests today |

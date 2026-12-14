@@ -73,3 +73,41 @@ export function parseRoutes(json: string): NetworkRoute[] {
   return rows.map((row: any) => ({ id: String(row.id ?? row.ID ?? ''), network: String(row.network ?? row.Network ?? ''), tunnelId: row.tunnel_id ?? row.tunnelID ?? row.TunnelID, vnetId: row.virtual_network_id ?? row.virtualNetworkID ?? row.VNetID, comment: row.comment ?? row.Comment ?? undefined, createdAt: row.created_at ?? row.CreatedAt }))
     .filter(route => route.id && route.network);
 }
+
+/** A private hostname sent through a tunnel to WARP clients (Zero Trust → Networks → Routes → Hostname routes). */
+export interface HostnameRoute { id: string; hostname: string; tunnelId: string; tunnelName?: string; comment: string; createdAt?: string; }
+/** WARP client settings that decide whether a hostname route can work on a device. */
+export interface WarpProfile { fallbackDomains: string[]; exclude?: string[]; include?: string[]; }
+/** Gateway answers a hostname route with an address from this range, which must go through WARP. */
+export const GATEWAY_INITIAL_IPS = '100.80.0.0/16';
+
+/** Whether a route target names a host rather than an IP range: it has a letter outside an IPv6 address. */
+export function isRouteHostname(value: string): boolean { return !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim()) && !value.includes(':') && !value.includes('/') && /[a-z_]/i.test(value); }
+
+export function normalizeRouteHostname(value: string): string {
+  const hostname = value.trim().toLowerCase().replace(/\.$/, '');
+  if (hostname.includes('*')) throw new Error('Hostname routes take one name, such as nas.home.example; wildcards are not supported here.');
+  const labels = hostname.split('.');
+  if (hostname.length > 253 || labels.length < 2 || labels.some(label => !/^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/.test(label))) throw new Error(`${value} is not a hostname. Use a name with a dot, such as nas.office.internal.`);
+  return hostname;
+}
+
+/** The Local Domain Fallback suffix that keeps a hostname off Gateway, if any. */
+export function fallbackSuffix(hostname: string, domains: string[]): string | undefined {
+  return domains.map(domain => domain.toLowerCase().replace(/^\.|\.$/g, '')).find(domain => hostname === domain || hostname.endsWith(`.${domain}`));
+}
+
+/** What keeps a hostname route from working on devices that use this WARP profile. */
+export function hostnameRouteWarnings(hostname: string, profile: WarpProfile): string[] {
+  const warnings: string[] = [];
+  const suffix = fallbackSuffix(hostname, profile.fallbackDomains);
+  if (suffix) warnings.push(`".${suffix}" is in Local Domain Fallback, so WARP devices look up ${hostname} on their own network instead of asking Gateway, and the route is never used. Remove "${suffix}" there (Zero Trust → Team & Resources → Devices → Device profiles → Local Domain Fallback), or use a name outside it.`);
+  const gateway = parse(GATEWAY_INITIAL_IPS)!;
+  if (profile.include) {
+    if (!profile.include.some(item => { const range = parse(item); return range && contains(range, gateway); })) warnings.push(`Split Tunnels is in Include mode without ${GATEWAY_INITIAL_IPS}. Add it: Gateway answers hostname routes with addresses from that range.`);
+  } else {
+    const blocking = (profile.exclude ?? []).filter(item => { const range = parse(item); return range && overlaps(range, gateway); });
+    if (blocking.length) warnings.push(`Split Tunnels leaves ${blocking.join(', ')} out of WARP, which covers ${GATEWAY_INITIAL_IPS}, the addresses Gateway gives hostname routes. Remove ${blocking.join(', ')} from the Exclude list, adding back the parts you still want excluded.`);
+  }
+  return warnings;
+}

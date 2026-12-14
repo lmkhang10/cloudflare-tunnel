@@ -1,6 +1,8 @@
 import type { StateStore, SavedTunnel, TunnelNoCache, TunnelOffline, TunnelWaf } from '../persistence/store.js';
 import { DEFAULT_LOGIN_PATHS, LOGIN_LIMIT_DESCRIPTION, LOGIN_LIMIT_PERIOD, PROTECTION_DESCRIPTION, loginLimitRule, normalizeCountries, normalizeLoginPaths, normalizeLoginRequests, protectionExpression } from '../core/waf.js';
-import type { ZoneInfo, ZoneRule, ZoneRuleInput } from '../providers/cloudflare-edge.js';
+import { EdgeApiError, type ZoneInfo, type ZoneRule, type ZoneRuleInput } from '../providers/cloudflare-edge.js';
+import { lookup } from 'node:dns/promises';
+import { GATEWAY_INITIAL_IPS, hostnameRouteWarnings, normalizeRouteHostname, type HostnameRoute } from '../core/private-network.js';
 import { WORKERS_FREE_DAILY_REQUESTS, ruleUsage, ruleWarnings, workersWarning, zoneLimits, type RuleUsage } from '../core/quota.js';
 
 export interface QuotaProject { projectId: string; name: string; hostname: string; access: boolean; offline: boolean; noCache: boolean; waf: boolean; }
@@ -40,7 +42,7 @@ export interface WafInput { blockScanners?: unknown; countries?: unknown; loginL
 
 export interface NoCacheStatus { available: boolean; reason?: string; hostname?: string; enabled: boolean; createdAt?: string; }
 
-type Feature = 'offline' | 'analytics' | 'cache' | 'waf';
+type Feature = 'offline' | 'analytics' | 'cache' | 'waf' | 'routes';
 type ClientFactory = (token: string, accountTag: string) => CloudflareEdgeClient;
 
 export const OFFLINE_QUOTA_NOTE = 'Every request to this hostname now runs through a Cloudflare Worker. The Workers Free plan allows 100,000 requests a day per account; past that, visitors see Cloudflare error 1027 until midnight UTC. For a busy site, set the route to "Fail open" in Cloudflare (Workers Routes), or turn the offline page off.';
@@ -53,8 +55,11 @@ const MAX_HOURS = 24;
 export class EdgeManager {
   private readonly store: StateStore; private readonly accounts: AccountService; private readonly clientFor: ClientFactory; private readonly now: () => Date;
 
-  constructor(options: { store: StateStore; accounts: AccountService; clientFor?: ClientFactory; now?: () => Date }) {
+  private readonly resolves: (hostname: string) => Promise<boolean>;
+
+  constructor(options: { store: StateStore; accounts: AccountService; clientFor?: ClientFactory; now?: () => Date; resolves?: (hostname: string) => Promise<boolean> }) {
     this.store = options.store; this.accounts = options.accounts; this.now = options.now ?? (() => new Date());
+    this.resolves = options.resolves ?? (hostname => lookup(hostname).then(() => true, () => false));
     this.clientFor = options.clientFor ?? ((token, accountTag) => new CloudflareEdgeClient({ token, accountTag }));
   }
 
@@ -416,6 +421,47 @@ export class EdgeManager {
     }));
   }
 
+  /** Private hostnames sent through the project's tunnel to WARP clients. */
+  async hostnameRoutes(projectId: string): Promise<HostnameRoute[]> {
+    const tunnel = this.routeTunnel(projectId);
+    return this.context(tunnel.accountId, 'routes').client.hostnameRoutes(tunnel.uuid!);
+  }
+
+  /**
+   * Sends a private hostname through the project's tunnel: WARP clients reach it by name, and cloudflared on
+   * this computer resolves it. Warns about WARP settings and lookups that would keep it from working.
+   */
+  async addHostnameRoute(projectId: string, value: string): Promise<{ route: HostnameRoute; warnings: string[] }> {
+    const tunnel = this.routeTunnel(projectId);
+    const hostname = normalizeRouteHostname(value);
+    const { client } = this.context(tunnel.accountId, 'routes');
+    if ((await client.hostnameRoutes(tunnel.uuid!)).some(route => route.hostname === hostname)) throw new Error(`${hostname} already goes through this tunnel.`);
+    const route = await client.addHostnameRoute(hostname, tunnel.uuid!, `cftunnel: ${this.store.getProject(projectId).displayName}`.slice(0, 100));
+    const warnings: string[] = [];
+    try { warnings.push(...hostnameRouteWarnings(hostname, await client.warpProfile())); }
+    catch (error) { warnings.push(`Could not read the WARP device profile (${message(error)}). Check that ${hostname}'s suffix is not in Local Domain Fallback and that Split Tunnels sends ${GATEWAY_INITIAL_IPS} through WARP.`); }
+    if (!await this.resolves(hostname)) warnings.push(`${hostname} does not resolve on this computer. cloudflared looks it up here, so add it to this computer's DNS or /etc/hosts.`);
+    warnings.push('Every device enrolled in this Zero Trust organization can reach it through this computer. Gateway must proxy TCP and UDP (Zero Trust → Settings → Network).');
+    return { route, warnings };
+  }
+
+  /** Removes a hostname route by hostname or route id. */
+  async removeHostnameRoute(projectId: string, target: string): Promise<HostnameRoute> {
+    const tunnel = this.routeTunnel(projectId);
+    const { client } = this.context(tunnel.accountId, 'routes');
+    const name = target.trim().toLowerCase().replace(/\.$/, '');
+    const route = (await client.hostnameRoutes(tunnel.uuid!)).find(item => item.id === target || item.hostname === name);
+    if (!route) throw new Error(`This project has no hostname route ${target}. See \`cftunnel network list\`.`);
+    await client.deleteHostnameRoute(route.id);
+    return route;
+  }
+
+  private routeTunnel(projectId: string): SavedTunnel {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (tunnel?.kind !== 'named' || !tunnel.uuid) throw new Error('Hostname routes need a custom-domain project whose tunnel has been created. Quick Tunnels cannot carry them.');
+    return tunnel;
+  }
+
   /** Called when a project is deleted. Returns a warning when something could not be removed from Cloudflare. */
   async removeForProject(projectId: string): Promise<string | undefined> {
     const tunnel = this.store.getTunnelForProject(projectId);
@@ -427,6 +473,13 @@ export class EdgeManager {
     if (tunnel?.noCache) {
       try { await this.disableNoCache(projectId); }
       catch (error) { warnings.push(`The no-cache rule for ${tunnel.noCache.hostname} was kept: ${message(error)} Delete "${noCacheDescription(tunnel.noCache.hostname)}" in Caching → Cache Rules.`); }
+    }
+    if (tunnel?.kind === 'named' && tunnel.uuid && tunnel.accountId && this.accounts.hasAccessToken(tunnel.accountId)) {
+      try { for (const route of await this.hostnameRoutes(projectId)) await this.context(tunnel.accountId, 'routes').client.deleteHostnameRoute(route.id); }
+      catch (error) {
+        // A token without Cloudflare Tunnel permission never added routes through cftunnel; stay quiet then.
+        if (!(error instanceof EdgeApiError && (error.status === 403 || error.status === 404))) warnings.push(`Could not delete this tunnel's hostname routes: ${message(error)} Remove them in Zero Trust → Networks → Routes.`);
+      }
     }
     if (tunnel?.waf) {
       try { await this.disableWaf(projectId); }
@@ -488,7 +541,9 @@ export class EdgeManager {
     const account = this.store.getAccount(accountId);
     if (!account.accountTag) throw new Error(`${account.label} has no Cloudflare account id in its certificate. Sign in to it again first.`);
     const token = this.accounts.accessToken(account.id);
-    if (!token) throw new Error(feature === 'waf'
+    if (!token) throw new Error(feature === 'routes'
+      ? `Hostname routes need an API token for ${account.label} with the account permission Cloudflare Tunnel → Edit. Run \`cftunnel account token set ${account.id}\`.`
+      : feature === 'waf'
       ? `WAF protection needs an API token for ${account.label} with Zone WAF → Edit and Zone → Read. Run \`cftunnel account token set ${account.id}\`.`
       : feature === 'cache'
       ? `No cache needs an API token for ${account.label} with Cache Rules → Edit and Zone → Read (Cache Purge → Purge also clears what is cached). Run \`cftunnel account token set ${account.id}\`.`

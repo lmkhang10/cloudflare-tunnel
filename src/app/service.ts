@@ -29,7 +29,7 @@ import { CLOUDFLARED_FEATURES, normalizeAllowedEmails, normalizeOriginOptions, v
 import { metricsAddress, readReady, type ReadyState } from '../providers/connector-metrics.js';
 import { runCommand } from '../providers/command-runner.js';
 import { connectCommand, isTcpOrigin } from '../core/tcp-origin.js';
-import { normalizeRouteCidr, warpExcludeOverlaps, type NetworkRoute } from '../core/private-network.js';
+import { normalizeRouteCidr, warpExcludeOverlaps, type HostnameRoute, type NetworkRoute } from '../core/private-network.js';
 import { deepChecks, type DoctorCheck } from './doctor.js';
 import { checkOrigin } from '../core/origin-check.js';
 import type { DnsRecordCheck } from '../providers/cloudflare-dns.js';
@@ -388,7 +388,8 @@ export class TunnelKitService {
     const tunnel = this.store.getTunnelForProject(projectId);
     const warnings: string[] = []; let cloudflare: any;
     if (tunnel?.access && this.access) { const kept = await this.access.removeForProject(projectId); if (kept) warnings.push(kept); }
-    if ((tunnel?.offline || tunnel?.noCache || tunnel?.waf) && this.edge) { const kept = await this.edge.removeForProject(projectId); if (kept) warnings.push(kept); }
+    // The edge also deletes the tunnel's hostname routes, so named tunnels always go through it.
+    if ((tunnel?.offline || tunnel?.noCache || tunnel?.waf || (tunnel?.kind === 'named' && tunnel.uuid)) && this.edge) { const kept = await this.edge.removeForProject(projectId); if (kept) warnings.push(kept); }
     if (tunnel?.kind === 'named' && tunnel.uuid) { const kept = await this.removeNetworkRoutes(projectId); if (kept) warnings.push(kept); }
     if (tunnel?.kind === 'named' && tunnel.uuid) {
       cloudflare = await this.track('named', () => this.namedWorkflow.removeResources(projectId));
@@ -453,6 +454,20 @@ export class TunnelKitService {
       ...(this.runningProjectIds().includes(projectId) ? [] : ['The connector is not running, so the route works only after `cftunnel start`.']),
     ];
     return { network, vnet: options.vnet, warnings };
+  }
+
+  /** Private hostnames sent through the project's tunnel to WARP clients. Needs an API token. */
+  async listHostnameRoutes(projectId: string): Promise<{ routes: HostnameRoute[] }> { return { routes: await this.requireEdge().hostnameRoutes(projectId) }; }
+  async addHostnameRoute(projectId: string, hostname: string): Promise<any> {
+    const result = await this.requireEdge().addHostnameRoute(projectId, hostname);
+    this.record(projectId, 'service', 'Added hostname route', `${result.route.hostname} now goes through this tunnel for WARP clients.`);
+    if (!this.runningProjectIds().includes(projectId)) result.warnings.push('The connector is not running, so the route works only after `cftunnel start`.');
+    return result;
+  }
+  async removeHostnameRoute(projectId: string, target: string): Promise<any> {
+    const removed = await this.requireEdge().removeHostnameRoute(projectId, target);
+    this.record(projectId, 'service', 'Removed hostname route', `${removed.hostname} no longer goes through this tunnel.`);
+    return { removed };
   }
 
   /** Removes a route by CIDR or route id. */

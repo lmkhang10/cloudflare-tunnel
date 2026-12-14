@@ -546,7 +546,7 @@ async function renderDetails(id){
 /** Network routes are read from Cloudflare once each time Details opens, not on every 5-second refresh. */
 const networkCache={};
 function networkHtml(id){const n=networkCache[id];
-  if(!n){networkCache[id]={loading:true};api('/api/projects/'+encodeURIComponent(id)+'/network').then(r=>{networkCache[id]={routes:r.routes||[]}},e=>{networkCache[id]={error:e.message}}).finally(()=>{if(openDetails.has(id))renderDetails(id)});return ''}
+  if(!n){networkCache[id]={loading:true};api('/api/projects/'+encodeURIComponent(id)+'/network').then(r=>{networkCache[id]={routes:(r.routes||[]).concat((r.hostnames||[]).map(h=>({network:h.hostname,comment:h.comment})))}},e=>{networkCache[id]={error:e.message}}).finally(()=>{if(openDetails.has(id))renderDetails(id)});return ''}
   if(n.loading)return '';
   if(n.error)return '<div class="kv"><span>Network routes</span><span class="hint">Could not read them: '+esc(n.error)+'</span></div>';
   if(!n.routes.length)return '';
