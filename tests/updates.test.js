@@ -84,3 +84,14 @@ test('keeps working offline', async () => {
   assert.equal(state.available, false);
   assert.match(state.error, /ENOTFOUND/);
 });
+
+test('a package not on npm yet counts as up to date, not as a network error', async () => {
+  const fetchImpl = async url => url.includes('registry.npmjs.org') ? { ok: false, status: 404, json: async () => ({}) } : { ok: true, json: async () => ({ tag_name: '2026.12.0' }) };
+  const service = new UpdateService({ packageName: 'cloudflare-tool-kit', currentVersion: '0.4.0', nodePath: 'node', cliPath: '/nowhere/main.js', fetchImpl, run: async () => ({ exitCode: 1, stdout: '', stderr: '' }), cloudflared: async () => ({ version: '2026.12.0' }) });
+  const state = await service.check();
+  assert.equal(state.error, undefined);
+  assert.equal(state.available, false);
+  assert.equal(state.latest, '0.4.0');
+  const down = new UpdateService({ packageName: 'cloudflare-tool-kit', currentVersion: '0.4.0', nodePath: 'node', cliPath: '/nowhere/main.js', fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }), run: async () => ({ exitCode: 1, stdout: '', stderr: '' }), cloudflared: async () => ({}) });
+  assert.match((await down.check()).error, /Could not reach the npm registry: HTTP 503/);
+});

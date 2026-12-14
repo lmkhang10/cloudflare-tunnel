@@ -74,6 +74,9 @@ export class UpdateService {
     this.state.checkedAt = new Date().toISOString();
     if (npm.status === 'fulfilled' && typeof npm.value?.version === 'string') {
       this.state.latest = npm.value.version; this.state.available = compareVersions(npm.value.version, this.state.current) > 0; this.state.error = undefined;
+    } else if (npm.status === 'rejected' && /HTTP 404/.test(reason(npm.reason))) {
+      // Not published under this name yet (for example right after a rename): nothing newer exists to install.
+      this.state.latest = this.state.current; this.state.available = false; this.state.error = undefined;
     } else this.state.error = `Could not reach the npm registry: ${npm.status === 'rejected' ? reason(npm.reason) : 'unexpected response'}`;
     const cloudflared = local.status === 'fulfilled' ? local.value : {};
     const latestCloudflared = github.status === 'fulfilled' && typeof github.value?.tag_name === 'string' ? github.value.tag_name.replace(/^v/, '') : undefined;
