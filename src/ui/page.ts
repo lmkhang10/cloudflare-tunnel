@@ -252,7 +252,16 @@ input[aria-invalid=true]{border-color:var(--danger)}
 .skeleton{height:58px;margin:var(--sp-3) var(--sp-5);border-radius:var(--r-md);background:linear-gradient(90deg,var(--surface-2),var(--surface-3),var(--surface-2));background-size:200% 100%;animation:shimmer 1.2s infinite}
 @keyframes shimmer{to{background-position:-200% 0}}
 
-.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:var(--sp-2) var(--sp-4);padding:0 var(--sp-5) var(--sp-4)}
+.checks{display:flex;flex-direction:column;gap:var(--sp-3);padding:0 var(--sp-5) var(--sp-4)}
+.checks-all{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--sp-2) var(--sp-4)}
+.check-summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2) var(--sp-4);font-size:var(--fs-sm);font-weight:600}
+.check-summary span{display:inline-flex;align-items:center;gap:6px}.check-summary .linklike{margin-left:auto}
+.linklike{background:none;border:0;padding:0;color:var(--accent,#2563eb);font:inherit;font-size:var(--fs-xs);font-weight:600;cursor:pointer}
+.check-attention{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-3);border:1px solid var(--border,#e5e7eb);border-radius:10px;background:var(--surface-2,#fafafa)}
+.check-group h4{margin:0 0 4px;font-size:var(--fs-xs);font-weight:600;color:var(--text-2);text-transform:uppercase;letter-spacing:.04em}
+.check-row{display:grid;grid-template-columns:minmax(110px,160px) 1fr;gap:var(--sp-3);align-items:center;padding:5px 0;border-top:1px solid var(--border,#eef0f3);font-size:var(--fs-sm)}
+.check-scope{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chips{display:flex;flex-wrap:wrap;gap:4px 14px}.chip{display:inline-flex;align-items:center;gap:6px;color:var(--text-2);font-size:var(--fs-xs);cursor:default}
 .check{display:flex;gap:var(--sp-2);align-items:flex-start;font-size:var(--fs-sm)}.check .dot{margin-top:6px}
 .check b{display:block;font-weight:600}.check .check-hint{color:var(--text-1);margin-top:2px}.check span{display:block;color:var(--text-2);font-size:var(--fs-xs)}
 .check-fix{font-size:var(--fs-xs);font-weight:600}
@@ -594,7 +603,7 @@ async function saveEdit(){const f=q('#edit-form'),p=projects.find(x=>x.id===edit
 
 /* ---------- environment ---------- */
 const checkFixes={'cloudflared':['cloudflared','Set the cloudflared path'],'Cloudflare accounts':['accounts','Connect an account'],'Launch at login':['general','Turn on']};
-function checkHtml(c){const dot=c.state==='passed'?'ok':c.state==='failed'?'bad':c.state==='warning'?'warn':'';const fix=c.state!=='passed'&&!c.scope&&checkFixes[c.name];return '<div class="check"><i class="dot '+dot+'"></i><div><b>'+(c.scope?esc(c.scope)+' · ':'')+esc(c.name)+'</b><span>'+esc(c.detail)+'</span>'+(c.fix&&c.state!=='passed'?'<span class="check-hint">'+esc(c.fix)+'</span>':'')+(fix?'<a href="#" class="check-fix" data-open-settings="'+fix[0]+'">'+esc(fix[1])+' →</a>':'')+(c.action&&c.state!=='passed'?'<button type="button" class="btn secondary sm check-action" data-action="doctor-fix" data-kind="'+esc(c.action.kind)+'" data-project="'+esc(c.action.projectId)+'" data-confirm="'+esc(c.action.confirm||'')+'">'+esc(c.action.label)+'</button>':'')+'</div></div>'}
+function checkHtml(c){const dot=c.state==='passed'?'ok':c.state==='failed'?'bad':c.state==='warning'?'warn':'';const fix=c.state!=='passed'&&!c.scope&&checkFixes[c.name];return '<div class="check"><i class="dot '+dot+'"></i><div><b>'+(c.scope?esc(c.scope)+' · ':'')+esc(c.name)+'</b><span>'+esc(c.detail)+'</span>'+(c.fix&&c.state!=='passed'&&!c.action?'<span class="check-hint">'+esc(c.fix)+'</span>':'')+(fix?'<a href="#" class="check-fix" data-open-settings="'+fix[0]+'">'+esc(fix[1])+' →</a>':'')+(c.action&&c.state!=='passed'?'<button type="button" class="btn secondary sm check-action" data-action="doctor-fix" data-kind="'+esc(c.action.kind)+'" data-project="'+esc(c.action.projectId)+'" data-confirm="'+esc(c.action.confirm||'')+'">'+esc(c.action.label)+'</button>':'')+'</div></div>'}
 /** One-click repairs offered by doctor. Each maps to a project endpoint that already exists. */
 const fixEndpoints={cleanup:'cleanup-connections',retry:'retry','replace-dns':'replace-dns',restart:'restart',access:'access',offline:'offline','no-cache':'no-cache'};
 async function doctorFix(button){const kind=button.dataset.kind,id=button.dataset.project,endpoint=fixEndpoints[kind];if(!endpoint||!id)return;
@@ -605,13 +614,31 @@ async function doctorFix(button){const kind=button.dataset.kind,id=button.datase
     else{const warnings=(r&&r.warnings||[]).filter(w=>!/^Browsers can still|100,000 requests/.test(w));toast(warnings.length?'Done. '+warnings.join(' '):'Done. Checking again…',warnings.length?'error':'',warnings.length?10000:0)}
     load();await doctor(false,true)}
   catch(e){toast(e.message,'error',10000);button.disabled=false;button.textContent=label}}
+/*
+ * The check list stays short: problems get full rows with their fix and repair button; everything else is a
+ * small chip per check, one line per group (this computer, each account, each project). The detail of a chip is
+ * in its tooltip, and "Show details" brings back every row.
+ */
+let lastChecks=null,checksExpanded=false;
+function chipHtml(c){const dot=c.state==='passed'?'ok':c.state==='failed'?'bad':c.state==='warning'?'warn':'';return '<span class="chip" title="'+esc(c.detail)+'"><i class="dot '+dot+'"></i>'+esc(c.name)+'</span>'}
+function renderChecks(){const checks=lastChecks||[];if(!checks.length)return;
+  const problem=c=>c.state==='failed'||c.state==='warning';
+  const problems=checks.filter(problem),passed=checks.filter(c=>c.state==='passed').length,info=checks.length-passed-problems.length;
+  const accountLabels=new Set(((accountsCache&&accountsCache.accounts)||[]).map(a=>a.label));
+  const groups=[];const byScope={};
+  for(const c of checks){const key=c.scope||'';if(!byScope[key]){byScope[key]={scope:c.scope,checks:[]};groups.push(byScope[key])}byScope[key].checks.push(c)}
+  const section=(title,list)=>list.length?'<div class="check-group">'+(title?'<h4>'+title+'</h4>':'')+list.map(g=>'<div class="check-row"><span class="check-scope">'+esc(g.scope||'This computer')+'</span><span class="chips">'+g.checks.map(chipHtml).join('')+'</span></div>').join('')+'</div>':'';
+  const summary='<div class="check-summary"><span><i class="dot ok"></i>'+passed+' passed</span>'+(problems.length?'<span><i class="dot '+(problems.some(c=>c.state==='failed')?'bad':'warn')+'"></i>'+problems.length+' need'+(problems.length===1?'s':'')+' attention</span>':'')+(info?'<span title="Not a problem: things that are off, not set up, or not running right now."><i class="dot"></i>'+info+' for information</span>':'')+'<button type="button" class="linklike" data-action="checks-expand">'+(checksExpanded?'Hide details':'Show details')+'</button></div>';
+  const attention=problems.length?'<div class="check-attention">'+problems.map(checkHtml).join('')+'</div>':'';
+  const body=checksExpanded?'<div class="checks-all">'+checks.map(checkHtml).join('')+'</div>':section('',groups.filter(g=>!g.scope))+section('Accounts',groups.filter(g=>g.scope&&accountLabels.has(g.scope)))+section('Projects',groups.filter(g=>g.scope&&!accountLabels.has(g.scope)));
+  q('#checks').innerHTML=summary+attention+body}
 /* Manual runs (from a button) get visible feedback: busy buttons, a summary toast, and the panel scrolled into view. */
 async function doctor(manual,deep){
   const buttons=qa(deep?'[data-action="doctor-deep"]':'[data-action="doctor"]');
   if(manual)buttons.forEach(b=>{b.disabled=true;b._label=b.innerHTML;b.innerHTML='<span class="spinner" aria-hidden="true"></span>Checking…'});
   try{
     const data=await api('/api/doctor'+(deep?'?deep=1':''));
-    q('#checks').innerHTML=data.checks.map(checkHtml).join('');
+    lastChecks=data.checks;renderChecks();
     q('#env-checked').textContent='Last checked '+new Date().toLocaleTimeString()+'.';
     const failed=data.checks.filter(c=>c.state==='failed'),attention=data.checks.filter(c=>c.state==='failed'||c.state==='warning');
     q('#env-banner').innerHTML=failed.length?'<div class="notice danger" role="alert"><b>'+esc(failed.map(c=>c.name).join(', ')+' needs attention')+'</b>'+esc(failed.map(c=>c.detail).join(' '))+'</div>':'';
@@ -663,6 +690,7 @@ document.addEventListener('click',async e=>{
   if(t.dataset.action==='doctor')return doctor(true);
   if(t.dataset.action==='doctor-deep')return doctor(true,true);
   if(t.dataset.action==='doctor-fix')return doctorFix(t);
+  if(t.dataset.action==='checks-expand'){checksExpanded=!checksExpanded;return renderChecks()}
   if(t.dataset.action==='dns-flush'){e.preventDefault();return flushDns(t)}
   if(t.dataset.dnsCheck){closeMenus();return checkDns(t.dataset.dnsCheck,t)}
   if(t.dataset.action==='start-all'||t.dataset.action==='stop-all')return runBulkCommand(t.dataset.action);
