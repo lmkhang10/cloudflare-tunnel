@@ -104,6 +104,12 @@ export class CloudflaredAdapter {
     return this.failure(result);
   }
 
+  /** Deletes the connections Cloudflare lists for the tunnel; a running connector registers again. */
+  async cleanup(tunnel: string): Promise<Result<{ cleaned: true }>> {
+    const result = await this.tunnel(['cleanup', tunnel]);
+    return result.exitCode === 0 ? { ok: true, value: { cleaned: true } } : this.failure(result);
+  }
+
   async info(tunnel: string): Promise<Result<{ connectorState: 'healthy' | 'degraded' | 'disconnected' | 'unknown' }>> {
     const result = await this.tunnel(['info', '--output', 'json', tunnel]);
     if (result.exitCode !== 0) return this.failure(result);

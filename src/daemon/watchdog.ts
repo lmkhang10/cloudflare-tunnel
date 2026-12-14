@@ -61,3 +61,58 @@ export class ConnectorWatchdog {
     }, delay));
   }
 }
+
+interface HealthDeps {
+  /** Running projects with their connector's metrics address. */
+  running(): { projectId: string; metricsAddress?: string }[];
+  ready(metricsAddress: string): Promise<{ state: 'connected' | 'connecting' | 'unreachable' }>;
+  restart(projectId: string): Promise<any>;
+  projectName(projectId: string): string;
+  settings(): { autoRestartOnCrash: boolean; notifyOnDisconnect: boolean };
+  feed: ActivityFeed;
+  log: Logger;
+  now?: () => number;
+}
+
+/**
+ * Catches connectors that keep running but lost Cloudflare: no edge connection, or a metrics server that stopped
+ * answering. After `unhealthyChecks` failed checks in a row it restarts the connector, at most once per cooldown.
+ */
+export class ConnectorHealthMonitor {
+  private readonly failures = new Map<string, number>();
+  private readonly lastRestart = new Map<string, number>();
+  private checking = false;
+  constructor(private readonly deps: HealthDeps, private readonly options: { unhealthyChecks?: number; cooldownMs?: number } = {}) {}
+
+  async check(): Promise<void> {
+    if (this.checking) return; this.checking = true;
+    try {
+      const running = this.deps.running().filter(item => item.metricsAddress);
+      const ids = new Set(running.map(item => item.projectId));
+      for (const id of this.failures.keys()) if (!ids.has(id)) this.failures.delete(id);
+      for (const item of running) {
+        const ready = await this.deps.ready(item.metricsAddress!).catch(() => ({ state: 'unreachable' as const }));
+        if (ready.state === 'connected') { this.failures.delete(item.projectId); continue; }
+        const count = (this.failures.get(item.projectId) ?? 0) + 1; this.failures.set(item.projectId, count);
+        if (count < (this.options.unhealthyChecks ?? 3)) continue;
+        await this.unhealthy(item.projectId, ready.state);
+      }
+    } finally { this.checking = false; }
+  }
+
+  private async unhealthy(projectId: string, state: string): Promise<void> {
+    const now = (this.deps.now ?? Date.now)(); const name = this.deps.projectName(projectId); const settings = this.deps.settings();
+    const last = this.lastRestart.get(projectId);
+    if (last !== undefined && now - last < (this.options.cooldownMs ?? 10 * 60_000)) return;
+    this.lastRestart.set(projectId, now); this.failures.delete(projectId);
+    const reason = state === 'unreachable' ? 'stopped responding' : 'has no connection to Cloudflare';
+    this.deps.log('warn', `Connector for ${name} ${reason}.`);
+    if (!settings.autoRestartOnCrash) { this.deps.feed.push({ type: 'connector-unhealthy', title: `${name} is not connected`, message: `The connector ${reason}. Automatic restart is off.`, projectId, notify: settings.notifyOnDisconnect }); return; }
+    this.deps.feed.push({ type: 'connector-unhealthy', title: `${name} is not connected`, message: `The connector ${reason}. Restarting it.`, projectId, notify: settings.notifyOnDisconnect });
+    try {
+      const result = await this.deps.restart(projectId);
+      if (result?.state === 'failed') throw new Error(result.error?.reason ?? result.error?.summary ?? 'restart failed');
+      this.deps.feed.push({ type: 'connector-restarted', title: `${name} reconnected`, message: 'The connector was restarted.', projectId, notify: false });
+    } catch (error) { this.deps.log('error', `Restart for ${name} failed: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+}

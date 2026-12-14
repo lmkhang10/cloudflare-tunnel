@@ -78,6 +78,14 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (login) return handle(res, async () => call('getAccountLogin', id(login[1])));
       const detail = url.pathname.match(/^\/api\/projects\/([^/]+)$/);
       if (detail) return handle(res, () => service.getProject(id(detail[1])));
+      const projectView = url.pathname.match(/^\/api\/projects\/([^/]+)\/(logs|qr|events)$/);
+      if (projectView) {
+        const projectId = id(projectView[1]);
+        return handle(res, async () => projectView[2] === 'logs' ? { logs: await call('projectLogs', projectId, { lines: Math.min(Number(url.searchParams.get('lines')) || 200, 5000) }), file: service.logFileFor?.(projectId) }
+          : projectView[2] === 'qr' ? call('publicUrlQr', projectId)
+          : { events: (await call('getProject', projectId)).events ?? [] });
+      }
+      if (url.pathname === '/api/resolve') return handle(res, async () => ({ projectId: await call('resolveProjectId', url.searchParams.get('ref') ?? '') }));
     }
     if (req.method === 'POST') {
       if (!validMutationRequest(req, token)) return json(res, { error: 'The local UI session is missing or invalid. Reload the page and try again.' }, 403);
@@ -106,6 +114,8 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (action) return handle(res, () => action[2] === 'replace-dns' ? call('replaceDns', id(action[1])) : action[2] === 'replace-tunnel' ? call('replaceTunnel', id(action[1])) : service[action[2]](id(action[1])));
       const dnsCheck = url.pathname.match(/^\/api\/projects\/([^/]+)\/dns-check$/);
       if (dnsCheck) return handle(res, () => call('checkProjectDns', id(dnsCheck[1])));
+      const tools = url.pathname.match(/^\/api\/projects\/([^/]+)\/(diagnostics|cleanup-connections)$/);
+      if (tools) return handle(res, () => tools[2] === 'diagnostics' ? call('collectDiagnostics', id(tools[1])) : call('cleanupConnections', id(tools[1])));
       const management = url.pathname.match(/^\/api\/projects\/([^/]+)\/(relink|remove-local|settings|update|delete)$/);
       if (management) {
         const projectId = id(management[1]);

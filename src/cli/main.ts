@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, unwatchFile, watchFile } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
@@ -54,8 +54,29 @@ Everyday:
   cftunnel dns check --project ID | flush
                               Check that this computer resolves a custom domain, or clear the DNS cache
 
-Commands: init create quick start stop restart status doctor ui tray daemon autostart account settings update dns
-Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project ID --port PORT --dry-run --yes --json --no-open --browser --foreground
+Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project folder it can be left out):
+  cftunnel list [--json]      Saved projects with status and URL
+  cftunnel start|stop|restart|status|retry [PROJECT]
+  cftunnel url [PROJECT] [--qr]
+                              Print the public URL (for scripts), or a QR code to open it on a phone
+  cftunnel logs [PROJECT] [-f] [--lines N]
+                              Connector log, kept across restarts; -f follows new lines
+  cftunnel edit [PROJECT] [--url URL] [--hostname HOST] [--project-name NAME] [origin options]
+  cftunnel delete [PROJECT] [--local-only] [--yes]
+                              Deletes the project; custom domains also lose their tunnel and DNS record unless --local-only
+  cftunnel diag [PROJECT]     Collect a cloudflared diagnostics zip from the running connector
+  cftunnel cleanup [PROJECT]  Remove stale Cloudflare connections of a custom-domain tunnel
+
+Origin options (quick, create, edit):
+  --host-header HOST          Host header sent to the local app (Vite, Valet, Herd, Docker)
+  --tls-name HOST             Server name on the local HTTPS certificate (https://myapp.test)
+  --no-tls-verify             Accept any local certificate (prefer --tls-name); --tls-verify turns it back on
+  --allow-private-network     Allow origins other than localhost, such as myapp.test or host.docker.internal
+  --allow-email LIST          Quick Tunnels only: only these emails (or *@domain) can open the URL, via a one-time PIN.
+                              Needs cloudflared 2026.9.2+. Pass "" with edit to remove it.
+
+Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account settings update dns
+Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project PROJECT --port PORT --dry-run --yes --json --no-open --browser --foreground
 UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
 
@@ -68,6 +89,132 @@ async function confirm(question: string): Promise<boolean> {
   const rl = createInterface({ input: stdin, output: stdout });
   try { return ['y', 'yes'].includes((await rl.question(`${question} [y/N]: `)).trim().toLowerCase()); } finally { rl.close(); }
 }
+/** Origin options from flags. Only flags that were passed are included, so `edit` changes nothing else. */
+function originFlags(current: Record<string, unknown> = {}): Record<string, unknown> | undefined {
+  const next: Record<string, unknown> = { ...current }; let touched = false;
+  const set = (key: string, raw: unknown) => { touched = true; if (raw === undefined || raw === '' || raw === false) delete next[key]; else next[key] = raw; };
+  if (args.includes('--host-header')) set('httpHostHeader', value('--host-header'));
+  if (args.includes('--tls-name')) set('originServerName', value('--tls-name'));
+  if (flag('--no-tls-verify')) set('noTLSVerify', true);
+  if (flag('--tls-verify')) set('noTLSVerify', false);
+  if (flag('--allow-private-network')) set('allowPrivateNetwork', true);
+  if (flag('--loopback-only')) set('allowPrivateNetwork', false);
+  return touched ? next : undefined;
+}
+function allowedEmailsFlag(): string | undefined { return args.includes('--allow-email') ? value('--allow-email') ?? '' : args.includes('--allow-emails') ? value('--allow-emails') ?? '' : undefined; }
+const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay']);
+/** The project named by --project or the first positional argument, else the project saved for this folder. */
+async function projectRef(service: any, options: { required?: boolean } = {}): Promise<string | undefined> {
+  let reference = value('--project');
+  if (!reference) for (let index = 1; index < args.length; index++) { if (args[index].startsWith('-')) { if (VALUE_FLAGS.has(args[index])) index++; continue; } reference = args[index]; break; }
+  if (reference) {
+    try { return await service.resolveProjectId(reference); }
+    catch (error) {
+      // A background service from an older version cannot resolve names; it still accepts ids.
+      if (/not available in this mode|^Not found\.$/.test(error instanceof Error ? error.message : '')) return reference;
+      throw error;
+    }
+  }
+  try { return await service.resolveProjectId(process.cwd()); } catch {}
+  if (options.required) throw new Error('No project is saved for this folder. Pass a project id, name, or folder (see `cftunnel list`).');
+  return undefined;
+}
+/** The running background service when there is one, so status and URLs are live; otherwise the saved state. */
+async function readService(): Promise<any> { const running = await connectDaemon(dataDir); return running ? remoteService(running) : localService(); }
+
+function pad(text: string, width: number): string { return text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width); }
+async function listCommand() {
+  const service = await readService();
+  try {
+    const projects = await service.listProjects();
+    if (flag('--json')) return print(projects.map((p: any) => ({ id: p.id, name: p.displayName, kind: p.kind, status: p.status, edge: p.edge, publicUrl: p.publicUrl, hostname: p.hostname, localUrl: p.localUrl, path: p.path, autoStart: p.autoStart, protected: p.protected })));
+    if (!projects.length) return console.log('No projects yet. Create one with `cftunnel quick --url http://127.0.0.1:8000` or `cftunnel`.');
+    console.log(`${pad('ID', 9)} ${pad('NAME', 20)} ${pad('KIND', 7)} ${pad('STATUS', 22)} ${pad('PUBLIC', 44)} LOCAL`);
+    for (const p of projects) {
+      const status = p.status === 'Running' && p.edge && p.edge !== 'connected' ? `Running (${p.edge})` : p.status;
+      console.log(`${pad(p.id.slice(0, 8), 9)} ${pad(p.displayName, 20)} ${pad(p.kind === 'named' ? 'domain' : 'quick', 7)} ${pad(status, 22)} ${pad(p.publicUrl ?? (p.hostname ? `(${p.hostname})` : '-'), 44)} ${p.localUrl ?? p.path}`);
+    }
+  } finally { service.close(); }
+}
+
+async function urlCommand() {
+  const service = await readService();
+  try {
+    const id = (await projectRef(service, { required: true }))!;
+    if (flag('--qr')) { const qr = await service.publicUrlQr(id); if (flag('--json')) return print({ url: qr.url }); console.log(qr.text); return console.log(`\n${qr.url}`); }
+    const project = (await service.listProjects()).find((item: any) => item.id === id);
+    if (!project?.publicUrl) { process.exitCode = 1; return console.error('This project is not running, so it has no public URL. Start it with `cftunnel start`.'); }
+    if (flag('--json')) return print({ url: project.publicUrl });
+    console.log(project.publicUrl);
+  } finally { service.close(); }
+}
+
+/** Reads the connector log file directly, so it works with or without the background service. */
+async function logsCommand() {
+  const service = localService();
+  let id: string; try { id = (await projectRef(service, { required: true }))!; } finally { service.close(); }
+  const file = path.join(paths.logsDir, 'connectors', `${id}.log`);
+  const lines = Number(value('--lines') ?? 100) || 100;
+  if (!existsSync(file)) { if (!flag('-f') && !flag('--follow')) { console.log('No connector log yet. Logs are kept from the next start of this project.'); return; } }
+  else { const text = readFileSync(file, 'utf8').split('\n'); console.log(text.slice(-lines - 1).join('\n').replace(/\n$/, '')); }
+  if (!flag('-f') && !flag('--follow')) return;
+  let offset = existsSync(file) ? statSync(file).size : 0;
+  watchFile(file, { interval: 500 }, current => {
+    if (current.size < offset) offset = 0; // Rotated or recreated.
+    if (current.size === offset) return;
+    const fd = openSync(file, 'r'); const buffer = Buffer.alloc(current.size - offset);
+    try { readSync(fd, buffer, 0, buffer.length, offset); } finally { closeSync(fd); }
+    offset = current.size; process.stdout.write(buffer.toString('utf8'));
+  });
+  process.once('SIGINT', () => { unwatchFile(file); process.exit(0); });
+  await new Promise(() => undefined);
+}
+
+async function editCommand() {
+  const running = await connectDaemon(dataDir); const service = running ? remoteService(running) : localService();
+  try {
+    const id = (await projectRef(service, { required: true }))!;
+    const current = await service.getProject(id);
+    const input: Record<string, unknown> = {};
+    if (value('--project-name')) input.displayName = value('--project-name');
+    if (value('--url')) input.localUrl = value('--url');
+    if (value('--hostname')) input.hostname = value('--hostname');
+    if (value('--name')) input.tunnelName = value('--name');
+    const origin = originFlags(current.tunnel?.origin ?? {}); if (origin) input.origin = origin;
+    const emails = allowedEmailsFlag(); if (emails !== undefined) input.allowedEmails = emails;
+    if (!Object.keys(input).length) throw new Error('Nothing to change. Pass --url, --hostname, --project-name, or an origin option (see `cftunnel help`).');
+    const result = await service.updateProject(id, input);
+    for (const warning of result.warnings ?? []) console.error(`Warning: ${warning}`);
+    printWorkflowResult(result.result ?? { ok: true, project: result.project });
+  } finally { service.close(); }
+}
+
+async function deleteCommand() {
+  const running = await connectDaemon(dataDir); const service = running ? remoteService(running) : localService();
+  try {
+    const id = (await projectRef(service, { required: true }))!;
+    const project = await service.getProject(id); const named = project.tunnel?.kind === 'named' && project.tunnel?.uuid;
+    const local = flag('--local-only') || !named;
+    const what = local ? `Remove ${project.displayName} from this computer${named ? ' (its Cloudflare tunnel and DNS record are kept)' : ''}?` : `Delete ${project.displayName}, its Cloudflare tunnel ${project.tunnel.name}, and the DNS record for ${project.tunnel.hostname}? This cannot be undone.`;
+    if (!await confirm(what)) return console.log('Cancelled.');
+    if (local) { try { await service.stop(id); } catch {} await service.removeLocal(id); return print({ removed: true }); }
+    const result = await service.deleteProject(id);
+    for (const warning of result.warnings ?? []) console.error(`Warning: ${warning}`);
+    print(result);
+  } finally { service.close(); }
+}
+
+async function toolCommand(name: 'diag' | 'cleanup') {
+  const running = await connectDaemon(dataDir);
+  if (!running) throw new Error('The background service is not running, so no connector is running. Start the project first.');
+  const service = remoteService(running);
+  try {
+    const id = (await projectRef(service, { required: true }))!;
+    if (name === 'diag') { if (!flag('--json')) console.log('Collecting diagnostics (this can take a minute)...'); const result = await service.collectDiagnostics(id); return flag('--json') ? print(result) : console.log(`Diagnostics saved to ${result.file}`); }
+    print(await service.cleanupConnections(id));
+  } finally { service.close(); }
+}
+
 const localService = () => createTunnelKitService({ dataDir, version: packageVersion, runtime: { nodePath, cliPath, env: process.env.CLOUDFLARE_TUNNEL_KIT_DATA_DIR ? { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir } : undefined } });
 
 /** Connects to the background service, starting it (through launchd when registered) if needed. */
@@ -276,6 +423,12 @@ async function main() {
   if (command === 'settings') return settings(args[1]);
   if (command === 'update') return update();
   if (command === 'dns') return dnsCommand(args[1]);
+  if (command === 'list' || command === 'ls') return listCommand();
+  if (command === 'url') return urlCommand();
+  if (command === 'logs') return logsCommand();
+  if (command === 'edit') return editCommand();
+  if (command === 'delete' || command === 'rm') return deleteCommand();
+  if (command === 'diag' || command === 'cleanup') return toolCommand(command);
   if (command === 'init' && !stdin.isTTY) interactiveRequired();
   if (command === 'doctor') { const service = localService(); print(await service.doctor()); service.close(); return; }
   // Connectors run inside the background service so they outlive this command.
@@ -293,7 +446,7 @@ async function main() {
       return runWizard(flag('--foreground') ? localService() : await background(), mode);
     }
     if (!dryRun && !flag('--yes') && !stdin.isTTY) interactiveRequired();
-    const input = { projectPath: path.resolve(value('--path') ?? '.'), displayName: value('--project-name'), profile, localUrl, tunnelName, hostname, accountId: value('--account') };
+    const input = { projectPath: path.resolve(value('--path') ?? '.'), displayName: value('--project-name'), profile, localUrl, tunnelName, hostname, accountId: value('--account'), origin: originFlags(), allowedEmails: allowedEmailsFlag() };
     const service = dryRun || flag('--foreground') ? localService() : await background();
     try {
       const plan = mode === 'quick' ? await service.prepareQuick(input) : await service.prepareNamed(input);
@@ -301,6 +454,7 @@ async function main() {
       if (!flag('--yes')) {
         console.log('Review changes:');
         for (const effect of plan.effects) console.log(`  - ${effect}`);
+        for (const warning of plan.warnings ?? []) console.log(`  ! ${warning}`);
         if (!await confirm('Confirm and run?')) return;
       }
       return printWorkflowResult(await service.execute(plan.id, plan.confirmations));
@@ -310,10 +464,11 @@ async function main() {
     }
   }
   if (['start', 'stop', 'restart', 'status', 'retry'].includes(command)) {
-    const projectId = value('--project');
     const running = await connectDaemon(dataDir);
-    if (!projectId) { if (!stdin.isTTY) interactiveRequired(); return runWizard(running ? remoteService(running) : await background()); }
     const service = running ? remoteService(running) : ['status', 'stop'].includes(command) ? localService() : await background();
+    let projectId: string | undefined;
+    try { projectId = await projectRef(service); } catch (error) { service.close(); throw error; }
+    if (!projectId) { service.close(); if (!stdin.isTTY) interactiveRequired(); return runWizard(running ? remoteService(running) : await background()); }
     try {
       const result = command === 'status' ? await service.getProject(projectId)
         : command === 'start' ? await service.start(projectId)

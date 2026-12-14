@@ -9,7 +9,8 @@ import { createServer } from '../ui/server.js';
 import { findDaemon, removeDaemonInfo, writeDaemonInfo } from './lock.js';
 import { spawnDetached } from './client.js';
 import { createFileLogger, type Logger } from './logger.js';
-import { ConnectorWatchdog } from './watchdog.js';
+import { ConnectorHealthMonitor, ConnectorWatchdog } from './watchdog.js';
+import { readReady } from '../providers/connector-metrics.js';
 import { launchTray, runtimeStatus } from '../desktop/runtime.js';
 import { appBundleBinary } from '../desktop/bundle.js';
 import { withCommonBinDirs, withSystemResolver } from '../providers/executables.js';
@@ -19,6 +20,7 @@ export interface DaemonOptions { dataDir: string; version: string; nodePath: str
 const RESUME_TTL_MS = 10 * 60_000;
 const UPDATE_SETTINGS_POLL_MS = 30_000;
 const MILLIS_PER_HOUR = 3_600_000;
+const HEALTH_CHECK_MS = 30_000;
 
 interface DaemonResume { projectIds: string[]; savedAt: string; uiPort?: number; }
 
@@ -66,6 +68,7 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
   let shuttingDown: Promise<number> | undefined;
   let watchdog: ConnectorWatchdog | undefined;
   let updateTimer: NodeJS.Timeout | undefined;
+  let healthTimer: NodeJS.Timeout | undefined;
   let resolveExit!: (code: number) => void;
   const exited = new Promise<number>(resolve => { resolveExit = resolve; });
 
@@ -76,7 +79,7 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
   const shutdown: Shutdown = (code = 0, reason = 'shutdown requested', afterStopped) => {
     shuttingDown ??= (async () => {
       log('info', `Stopping background service: ${reason}.`);
-      watchdog?.dispose(); clearInterval(updateTimer);
+      watchdog?.dispose(); clearInterval(updateTimer); clearInterval(healthTimer);
       await service.stopAll().catch(error => log('error', `Stopping connectors failed: ${error.message}`));
       // Dashboards hold Server-Sent Events connections open; close them so the server can stop.
       await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
@@ -116,6 +119,16 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
     settings: () => service.getSettings(),
     feed: service.feed, log,
   });
+
+  const projectName = (id: string) => { try { return (service as any).store.getProject(id).displayName; } catch { return 'Project'; } };
+  const health = new ConnectorHealthMonitor({
+    running: () => service.runningProjectIds().map(projectId => { const session = (service as any).store.getLatestSession(projectId); return { projectId, metricsAddress: (service as any).supervisor.status(session.processKey).metricsAddress }; }),
+    ready: address => readReady(address, 2_000),
+    restart: id => service.restart(id),
+    projectName, settings: () => service.getSettings(), feed: service.feed, log,
+  });
+  healthTimer = setInterval(() => { if (!shuttingDown && !service.busy) void health.check().catch(error => log('warn', `Health check failed: ${error.message}`)); }, HEALTH_CHECK_MS);
+  healthTimer.unref();
 
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => void shutdown(0, signal));
 

@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import qrcode from 'qrcode-generator';
 import type Database from 'better-sqlite3';
 import { appPathsFor, resolveAppPaths } from './paths.js';
 import { openStateDatabase } from '../persistence/database.js';
@@ -21,10 +22,17 @@ import { validateTunnelConfig } from '../core/validation.js';
 import { checkLocalDns, type LocalDnsResult } from '../core/local-dns.js';
 import { flushDnsCache, type DnsFlushResult } from '../providers/dns-cache.js';
 import { runtimeStatus } from '../desktop/runtime.js';
+import { CLOUDFLARED_FEATURES, normalizeAllowedEmails, normalizeOriginOptions, versionAtLeast, type OriginOptions } from '../core/origin-options.js';
+import { metricsAddress, readReady, type ReadyState } from '../providers/connector-metrics.js';
+import { runCommand } from '../providers/command-runner.js';
 
 const PLAN_TTL_MS = 10 * 60_000;
 
-interface PreparedPlan { id: string; kind: 'quick' | 'named'; input: any; effects: string[]; confirmations: string[]; createdAt: number; }
+interface PreparedPlan { id: string; kind: 'quick' | 'named'; input: any; effects: string[]; warnings: string[]; confirmations: string[]; createdAt: number; }
+
+/** Shown before every start: a tunnel URL is reachable by anyone who has it unless it is protected. */
+const PUBLIC_WARNING = 'Anyone who has the URL can reach this app. Do not share admin panels or data you would not publish.';
+const QUICK_LIMITS = 'Quick Tunnels allow up to 200 requests in flight, do not support Server-Sent Events (SSE), and get a new URL on every start.';
 /** Where the running CLI lives; used to register launch-at-login and to verify updates. */
 export interface RuntimeInfo { nodePath: string; cliPath: string; logsDir: string; desktopRuntimeDir?: string; env?: Record<string, string>; }
 
@@ -38,7 +46,10 @@ export class TunnelKitService {
   private readonly localDns = new Map<string, { result?: LocalDnsResult }>();
   private readonly dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; private readonly dnsFlush?: () => Promise<DnsFlushResult>;
   private readonly zoneFor?: (accountId?: string) => Promise<string | undefined>; private readonly zones = new Map<string, string>();
-  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult>; zoneFor?: (accountId?: string) => Promise<string | undefined> }) {
+  /** Where each project's connector log is kept on disk, if anywhere. */
+  readonly logFileFor?: (projectId: string) => string;
+  private readonly diagnosticsDir?: string;
+  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult>; zoneFor?: (accountId?: string) => Promise<string | undefined>; logFileFor?: (projectId: string) => string; diagnosticsDir?: string }) {
     Object.assign(this, options); this.database = options.database;
   }
   private readonly database?: Database.Database;
@@ -81,49 +92,105 @@ export class TunnelKitService {
 
   async listProjects(): Promise<any[]> {
     const labels = new Map<string, string>((this.accounts ? this.store.listAccounts() : []).map((account: any) => [account.id, account.label]));
-    return this.store.listProjects().map((project: any) => {
+    const rows = await Promise.all(this.store.listProjects().map(async (project: any) => {
       const tunnel = this.store.getTunnelForProject(project.id);
       let session: any; try { session = this.store.getLatestSession(project.id); } catch {}
       const observed = session ? this.supervisor.status(session.processKey) : { state: 'stopped', logs: '' };
+      // Whether the connector holds a connection to Cloudflare, read from its own metrics server.
+      const edge: ReadyState | undefined = observed.state === 'running' && observed.metricsAddress ? await readReady(observed.metricsAddress, 500) : undefined;
       const status = this.starting.has(project.id) ? 'Starting' : !existsSync(project.path) ? 'Needs attention' : observed.state === 'running' ? 'Running' : 'Stopped';
       const dns = observed.state === 'running' ? this.localDns.get(project.id)?.result : undefined;
       const dnsWarning = dns && dns.hostname === tunnel?.hostname ? dns.issue : undefined;
-      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname ? `https://${tunnel.hostname}` : undefined), processState: observed.state, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning };
-    });
+      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname ? `https://${tunnel.hostname}` : undefined), processState: observed.state, edge: edge?.state, edgeConnections: edge?.connections, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning, protected: Boolean(tunnel?.allowedEmails?.length), origin: tunnel?.origin };
+    }));
+    return rows;
+  }
+
+  /** Accepts an id, a unique id prefix, a display name, or a project folder. */
+  resolveProjectId(reference: string): string {
+    const value = String(reference ?? '').trim(); if (!value) throw new Error('Name a project: its id, name, or folder.');
+    const projects = this.store.listProjects() as any[];
+    const exact = projects.find(project => project.id === value); if (exact) return exact.id;
+    // Workflows save path.resolve() and relink saves realpath(), so compare both spellings of the folder.
+    const folders = new Set([path.resolve(value)]); try { folders.add(realpathSync(path.resolve(value))); } catch {}
+    const byPath = projects.find(project => folders.has(project.path) || (() => { try { return folders.has(realpathSync(project.path)); } catch { return false; } })()); if (byPath) return byPath.id;
+    const byName = projects.filter(project => project.displayName.toLowerCase() === value.toLowerCase()); if (byName.length === 1) return byName[0].id;
+    const byPrefix = value.length >= 4 ? projects.filter(project => project.id.startsWith(value)) : [];
+    if (byPrefix.length === 1) return byPrefix[0].id;
+    if (byName.length > 1 || byPrefix.length > 1) throw new Error(`"${value}" matches more than one project. Use the id from \`cftunnel list\`.`);
+    throw new Error(`No project matches "${value}". Run \`cftunnel list\` to see projects.`);
   }
 
   async getProject(id: string): Promise<any> {
     const project = this.store.getProject(id); const tunnel = this.store.getTunnelForProject(id);
     let session; try { session = this.store.getLatestSession(id); } catch {}
     const observed = session ? this.supervisor.status(session.processKey) : { state: 'stopped', logs: '' };
-    return { ...project, tunnel, session, health: { localProcess: observed.state, cloudflareConnector: 'unknown', publicHostname: 'unchecked' }, logs: observed.logs };
+    const edge = observed.state === 'running' ? await readReady(observed.metricsAddress) : undefined;
+    // Not running, or no metrics server (an older start): report what is known instead of guessing.
+    const cloudflareConnector = !edge ? (observed.state === 'running' ? 'unknown' : 'stopped') : edge.state === 'connected' ? `connected (${edge.connections} connection${edge.connections === 1 ? '' : 's'})` : edge.state === 'connecting' ? 'connecting' : 'not responding';
+    const events = typeof this.store.listEvents === 'function' ? this.store.listEvents({ projectId: id, limit: 20 }) : [];
+    return { ...project, tunnel, session, health: { localProcess: observed.state, cloudflareConnector, edgeConnections: edge?.connections ?? 0, metricsAddress: observed.metricsAddress }, logs: observed.logs || this.projectLogs(id, { lines: 200 }), logFile: this.logFileFor?.(id), events };
+  }
+
+  /** The last lines of a project's connector log on disk (kept across service restarts). */
+  projectLogs(id: string, options: { lines?: number } = {}): string {
+    const file = this.logFileFor?.(id); if (!file || !existsSync(file)) return '';
+    const size = statSync(file).size; const length = Math.min(size, 512 * 1024); const buffer = Buffer.alloc(length);
+    const fd = openSync(file, 'r'); try { readSync(fd, buffer, 0, length, size - length); } finally { closeSync(fd); }
+    const lines = buffer.toString('utf8').split('\n'); if (length < size) lines.shift();
+    return lines.slice(-(options.lines ?? 200) - 1).join('\n');
+  }
+
+  /** An SVG QR code for the project's current public URL, for opening it on a phone. */
+  async publicUrlQr(id: string): Promise<{ url: string; svg: string; text: string }> {
+    const project = (await this.listProjects()).find(item => item.id === id);
+    if (!project) throw new Error(`Project not found: ${id}`);
+    if (!project.publicUrl) throw new Error('Start the project first; it has no public URL yet.');
+    const qr = qrcode(0, 'M'); qr.addData(project.publicUrl); qr.make();
+    return { url: project.publicUrl, svg: qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }), text: qrText(qr) };
   }
 
   async prepareQuick(input: any): Promise<PreparedPlan> {
     input = this.checkInput('quick', input);
-    return this.savePlan('quick', input, [`Start a temporary Quick Tunnel to ${input.localUrl}.`], ['start-connector']);
+    if (input.allowedEmails?.length) await this.requireFeature('allowedMail', 'Email-protected Quick Tunnels');
+    const effects = [`Start a temporary Quick Tunnel to ${input.localUrl}.`, ...originEffects(input.origin)];
+    if (input.allowedEmails?.length) effects.push(`Only ${input.allowedEmails.join(', ')} can open the URL, after a one-time PIN sent by email.`);
+    return this.savePlan('quick', input, effects, ['start-connector'], [...(input.allowedEmails?.length ? [] : [PUBLIC_WARNING]), QUICK_LIMITS, ...originWarnings(input.origin)]);
   }
   async prepareNamed(input: any): Promise<PreparedPlan> {
     input = this.checkInput('named', input);
+    delete input.allowedEmails;
     const accountId = (input.accountId ?? this.getSettings().defaultAccountId) || undefined;
     const account = accountId && this.accounts ? this.store.getAccount(accountId) : undefined;
     const where = account ? ` in Cloudflare account ${account.label}` : accountId ? '' : ' using the system login';
-    return this.savePlan('named', { ...input, accountId }, [`Create or reuse tunnel ${input.tunnelName}${where}.`, `Create DNS route ${input.hostname}.`, `Start a connector to ${input.localUrl}.`], ['cloudflare-resources', 'start-connector']);
+    const warnings = [`${PUBLIC_WARNING} To require a login, add a Cloudflare Access application for ${input.hostname} (Zero Trust → Access → Applications).`, ...originWarnings(input.origin)];
+    if (input.hostname.split('.').length > 3) warnings.push(`${input.hostname} is more than one level below its domain. Cloudflare's free Universal SSL certificate only covers one level (like app.example.com), so browsers may show a certificate error unless the zone has an advanced certificate.`);
+    return this.savePlan('named', { ...input, accountId }, [`Create or reuse tunnel ${input.tunnelName}${where}.`, `Create DNS route ${input.hostname}.`, `Start a connector to ${input.localUrl}.`, ...originEffects(input.origin)], ['cloudflare-resources', 'start-connector'], warnings);
+  }
+  private async requireFeature(feature: keyof typeof CLOUDFLARED_FEATURES, label: string): Promise<void> {
+    const version = await this.cloudflare.version();
+    const current = version.ok ? version.value.version : undefined;
+    if (!versionAtLeast(current, CLOUDFLARED_FEATURES[feature])) {
+      throw Object.assign(new Error(`${label} need cloudflared ${CLOUDFLARED_FEATURES[feature]} or newer${current ? ` (this computer has ${current})` : ''}. Update cloudflared, for example with \`brew upgrade cloudflared\`.`), { issues: [{ code: 'CLOUDFLARED_TOO_OLD', field: 'allowedEmails', reason: `cloudflared ${CLOUDFLARED_FEATURES[feature]} or newer is required.`, fix: 'Update cloudflared.' }] });
+    }
   }
   /** Rejects invalid settings before the review step, so a failed run never leaves a half-created project behind. */
   private checkInput(kind: 'quick' | 'named', raw: any): any {
     const input = { ...raw, localUrl: String(raw?.localUrl ?? '').trim(), tunnelName: typeof raw?.tunnelName === 'string' ? raw.tunnelName.trim().toLowerCase() : raw?.tunnelName, hostname: typeof raw?.hostname === 'string' ? raw.hostname.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '') : raw?.hostname };
     const issues = [];
+    const origin = normalizeOriginOptions(raw?.origin); issues.push(...origin.issues);
+    const allowed = normalizeAllowedEmails(raw?.allowedEmails); issues.push(...allowed.issues);
+    input.origin = Object.keys(origin.options).length ? origin.options : undefined; input.allowedEmails = allowed.emails.length ? allowed.emails : undefined;
     if (!String(input.projectPath ?? '').trim()) issues.push({ code: 'INPUT_PROJECT_PATH_REQUIRED', field: 'projectPath', reason: 'A project folder is required.', fix: 'Enter the folder of the local project.' });
-    const validation = validateTunnelConfig({ profile: input.profile ?? 'custom', operation: kind === 'named' ? 'create' : 'quick', localUrl: input.localUrl, tunnelName: input.tunnelName, hostname: input.hostname, projectRoot: input.projectPath });
+    const validation = validateTunnelConfig({ profile: input.profile ?? 'custom', operation: kind === 'named' ? 'create' : 'quick', localUrl: input.localUrl, tunnelName: input.tunnelName, hostname: input.hostname, projectRoot: input.projectPath, allowPrivateNetwork: input.origin?.allowPrivateNetwork });
     issues.push(...validation.issues);
     if (issues.length) throw Object.assign(new Error(`${issues[0].reason} ${issues[0].fix}`), { issues });
     return { ...input, hostname: validation.normalized?.hostname };
   }
 
-  private savePlan(kind: 'quick' | 'named', input: any, effects: string[], confirmations: string[]): PreparedPlan {
+  private savePlan(kind: 'quick' | 'named', input: any, effects: string[], confirmations: string[], warnings: string[] = []): PreparedPlan {
     for (const [id, saved] of this.plans) if (Date.now() - saved.createdAt > PLAN_TTL_MS) this.plans.delete(id);
-    const plan = { id: crypto.randomUUID(), kind, input, effects, confirmations, createdAt: Date.now() }; this.plans.set(plan.id, plan); return plan;
+    const plan = { id: crypto.randomUUID(), kind, input, effects, warnings, confirmations, createdAt: Date.now() }; this.plans.set(plan.id, plan); return plan;
   }
 
   async execute(id: string, confirmations: string[]): Promise<any> {
@@ -134,17 +201,37 @@ export class TunnelKitService {
     if (missing.length) throw new Error(`Confirmation required for: ${missing.join(', ')}`);
     this.plans.delete(id);
     const result = await this.track(plan.kind, () => plan.kind === 'quick' ? this.quickWorkflow.run(plan.input) : this.namedWorkflow.run(plan.input));
+    if (result?.projectId) this.recordResult(result.projectId, result);
     return plan.kind === 'named' ? this.withLocalDns(result) : result;
   }
 
-  async retry(projectId: string): Promise<any> {
+  /** Runs the full setup again: checks the account, the tunnel and the DNS route, then starts the connector. */
+  async retry(projectId: string): Promise<any> { return this.launch(projectId, 'retry'); }
+  async stop(projectId: string): Promise<void> {
+    this.localDns.delete(projectId); const tunnel = this.store.getTunnelForProject(projectId);
+    await (tunnel?.kind === 'named' ? this.namedWorkflow.stop(projectId) : this.quickWorkflow.stop(projectId));
+    this.record(projectId, 'project-stopped', 'Stopped', 'The connector was stopped.');
+  }
+  /** Starts a saved project. A custom domain that was set up before skips the Cloudflare checks and starts in a second or two. */
+  async start(projectId: string): Promise<any> { return this.launch(projectId, 'start'); }
+  private async launch(projectId: string, mode: 'start' | 'retry'): Promise<any> {
     const tunnel = this.store.getTunnelForProject(projectId); const kind = tunnel?.kind === 'named' ? 'named' : 'quick';
     this.starting.add(projectId);
-    try { const result = await this.track(kind, () => kind === 'named' ? this.namedWorkflow.retry(projectId) : this.quickWorkflow.restart(projectId)); return kind === 'named' ? await this.withLocalDns(result) : result; }
-    finally { this.starting.delete(projectId); }
+    try {
+      const run = () => kind === 'quick' ? this.quickWorkflow.restart(projectId) : mode === 'start' && typeof this.namedWorkflow.start === 'function' ? this.namedWorkflow.start(projectId) : this.namedWorkflow.retry(projectId);
+      const result = await this.track(kind, run);
+      this.recordResult(projectId, result);
+      return kind === 'named' ? await this.withLocalDns(result) : result;
+    } finally { this.starting.delete(projectId); }
   }
-  async stop(projectId: string): Promise<void> { this.localDns.delete(projectId); const tunnel = this.store.getTunnelForProject(projectId); return tunnel?.kind === 'named' ? this.namedWorkflow.stop(projectId) : this.quickWorkflow.stop(projectId); }
-  async start(projectId: string): Promise<any> { return this.retry(projectId); }
+  private recordResult(projectId: string, result: any): void {
+    if (result?.state === 'failed') this.record(projectId, 'project-start-failed', 'Could not start', result.error?.reason ?? result.error?.summary ?? result.error?.title ?? 'The start failed.', 'error');
+    else if (result?.state === 'succeeded') this.record(projectId, 'project-started', 'Started', result.publicUrl ?? 'The connector started.');
+  }
+  /** Project history only; the tray's notifications come from the activity feed. */
+  private record(projectId: string, type: string, title: string, message: string, severity = 'info'): void {
+    try { this.store.addEvent?.({ projectId, severity, type, title, message }); } catch {}
+  }
   /** Points the hostname at this project's tunnel even when another DNS record exists. Only called after the user confirms. */
   async replaceDns(projectId: string): Promise<any> {
     const tunnel = this.store.getTunnelForProject(projectId);
@@ -237,7 +324,7 @@ export class TunnelKitService {
    * Edits a saved project. Cloudflare cannot rename a tunnel, so the tunnel name only changes before the tunnel exists.
    * A running connector restarts with the new settings; a replaced hostname has its old DNS record removed.
    */
-  async updateProject(projectId: string, raw: { displayName?: unknown; localUrl?: unknown; hostname?: unknown; tunnelName?: unknown }): Promise<any> {
+  async updateProject(projectId: string, raw: { displayName?: unknown; localUrl?: unknown; hostname?: unknown; tunnelName?: unknown; origin?: unknown; allowedEmails?: unknown }): Promise<any> {
     const project = this.store.getProject(projectId); const tunnel = this.store.getTunnelForProject(projectId);
     const text = (value: unknown) => typeof value === 'string' ? value.trim() : undefined;
     const displayName = text(raw.displayName);
@@ -247,16 +334,24 @@ export class TunnelKitService {
     let hostname = named ? (text(raw.hostname)?.toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '') ?? tunnel?.hostname) : undefined;
     const tunnelName = named ? (text(raw.tunnelName)?.toLowerCase() ?? tunnel?.name) : undefined;
     if (named && tunnel?.uuid && tunnelName !== tunnel.name) throw Object.assign(new Error('Cloudflare cannot rename an existing tunnel. Keep the tunnel name, or delete the project and create it again.'), { issues: [{ code: 'TUNNEL_RENAME_UNSUPPORTED', field: 'tunnelName', reason: 'Cloudflare cannot rename an existing tunnel.', fix: 'Keep the current tunnel name.' }] });
+    let origin: OriginOptions | undefined = tunnel?.origin; let allowedEmails: string[] | undefined = tunnel?.allowedEmails;
+    if (raw.origin !== undefined) { const parsed = normalizeOriginOptions(raw.origin); if (parsed.issues.length) throw Object.assign(new Error(`${parsed.issues[0].reason} ${parsed.issues[0].fix}`), { issues: parsed.issues }); origin = Object.keys(parsed.options).length ? parsed.options : undefined; }
+    if (raw.allowedEmails !== undefined) {
+      if (named) throw new Error('Email protection applies to Quick Tunnels. Protect a custom domain with a Cloudflare Access application.');
+      const parsed = normalizeAllowedEmails(raw.allowedEmails); if (parsed.issues.length) throw Object.assign(new Error(`${parsed.issues[0].reason} ${parsed.issues[0].fix}`), { issues: parsed.issues });
+      allowedEmails = parsed.emails.length ? parsed.emails : undefined;
+      if (allowedEmails?.length && !sameList(allowedEmails, tunnel?.allowedEmails)) await this.requireFeature('allowedMail', 'Email-protected Quick Tunnels');
+    }
     if (tunnel) {
-      const validation = validateTunnelConfig({ profile: project.profile, operation: named ? 'create' : 'quick', localUrl, tunnelName, hostname, projectRoot: project.path });
+      const validation = validateTunnelConfig({ profile: project.profile, operation: named ? 'create' : 'quick', localUrl, tunnelName, hostname, projectRoot: project.path, allowPrivateNetwork: origin?.allowPrivateNetwork });
       if (!validation.ok) throw Object.assign(new Error(`${validation.issues[0].reason} ${validation.issues[0].fix}`), { issues: validation.issues });
       hostname = validation.normalized?.hostname;
     }
     if (displayName && displayName !== project.displayName) this.store.renameProject(projectId, displayName);
-    const changed = Boolean(tunnel) && (localUrl !== tunnel!.localUrl || hostname !== tunnel!.hostname || tunnelName !== tunnel!.name);
+    const changed = Boolean(tunnel) && (localUrl !== tunnel!.localUrl || hostname !== tunnel!.hostname || tunnelName !== tunnel!.name || JSON.stringify(origin ?? {}) !== JSON.stringify(tunnel!.origin ?? {}) || !sameList(allowedEmails, tunnel!.allowedEmails));
     const warnings: string[] = []; let result: any; let dns: any;
     if (changed) {
-      this.store.saveTunnel({ ...tunnel!, localUrl, hostname, name: tunnelName });
+      this.store.saveTunnel({ ...tunnel!, localUrl, hostname, name: tunnelName, origin, allowedEmails });
       if (this.runningProjectIds().includes(projectId)) result = await this.restart(projectId);
       if (named && tunnel?.uuid && tunnel.hostname && hostname !== tunnel.hostname) {
         if (result && result.state !== 'succeeded') {
@@ -295,8 +390,37 @@ export class TunnelKitService {
     this.store.removeProject(projectId);
     this.localDns.delete(projectId);
   }
+  /** What Delete removes in Cloudflare, so a caller can show it before asking for confirmation. */
   async prepareCloudflareCleanup(projectId: string): Promise<any> {
-    const tunnel = this.store.getTunnelForProject(projectId); return { enabled: false, code: 'CLOUDFLARE_CLEANUP_NOT_ENABLED', resources: tunnel ? { tunnelUuid: tunnel.uuid, hostname: tunnel.hostname, configPath: tunnel.configPath } : {}, message: 'Cloudflare resource deletion is not enabled in this release. Remove resources explicitly in the Cloudflare dashboard.' };
+    const tunnel = this.store.getTunnelForProject(projectId);
+    const enabled = tunnel?.kind === 'named' && Boolean(tunnel.uuid);
+    return { enabled, resources: tunnel ? { tunnelUuid: tunnel.uuid, hostname: tunnel.hostname, configPath: tunnel.configPath } : {}, message: enabled ? `Delete removes tunnel ${tunnel!.name} and the DNS record for ${tunnel!.hostname} in Cloudflare.` : 'This project has no Cloudflare tunnel to remove.' };
+  }
+
+  /** Runs `cloudflared tunnel diag` against the project's running connector and returns the zip it writes. */
+  async collectDiagnostics(projectId: string): Promise<{ file: string; output: string }> {
+    this.store.getProject(projectId);
+    let session; try { session = this.store.getLatestSession(projectId); } catch {}
+    const observed = session ? this.supervisor.status(session.processKey) : undefined;
+    if (observed?.state !== 'running' || !observed.metricsAddress) throw new Error('Start the project first. Diagnostics are read from its running connector.');
+    if (!this.diagnosticsDir) throw new Error('Diagnostics are not available in this mode.');
+    const dir = path.join(this.diagnosticsDir, `${new Date().toISOString().replace(/[:.]/g, '-')}`); mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const result = await runCommand({ executable: this.executable(), args: ['tunnel', 'diag', '--metrics', observed.metricsAddress], cwd: dir, timeoutMs: 180_000 });
+    const zip = readdirSync(dir).find(name => name.endsWith('.zip'));
+    if (!zip) throw new Error(`cloudflared did not write a diagnostics file${result.stderr ? `: ${result.stderr.trim().split('\n').at(-1)}` : '.'}`);
+    return { file: path.join(dir, zip), output: (result.stdout + result.stderr).trim().split('\n').slice(-5).join('\n') };
+  }
+
+  /** Removes connections Cloudflare still lists for this tunnel (for example after a crash). A running connector reconnects by itself. */
+  async cleanupConnections(projectId: string): Promise<any> {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (tunnel?.kind !== 'named' || !tunnel.uuid) throw new Error('Only custom-domain projects have Cloudflare connections to clean up.');
+    const adapter = this.namedWorkflow.adapterFor?.(tunnel.accountId);
+    if (!adapter?.cleanup) throw new Error('Cleaning up connections is not available.');
+    const result = await adapter.cleanup(tunnel.uuid);
+    if (!result.ok) throw Object.assign(new Error(result.error.summary ?? result.error.title ?? 'cloudflared could not clean up the connections.'), { code: result.error.code });
+    this.record(projectId, 'service', 'Cleaned up connections', 'Removed stale Cloudflare connections for this tunnel.');
+    return { cleaned: true };
   }
 
   listAccounts(): any { return { accounts: this.requireAccounts().list(this.getSettings().defaultAccountId), defaultAccountId: this.getSettings().defaultAccountId || undefined }; }
@@ -351,10 +475,40 @@ export class TunnelKitService {
     const version = await this.cloudflare.version();
     const checks: any[] = [{ name: 'Node.js', state: 'passed', detail: process.version }, { name: 'cloudflared', state: version.ok ? 'passed' : 'failed', detail: version.ok ? version.value.version : version.error.summary }];
     if (this.accounts) { const count = this.store.listAccounts().length; checks.push({ name: 'Cloudflare accounts', state: count ? 'passed' : 'warning', detail: count ? `${count} connected` : 'None connected yet. Custom domains need one; Quick Tunnels do not.' }); }
+    if (version.ok) {
+      const current = version.value.version; const minimum = CLOUDFLARED_FEATURES.allowedMail;
+      checks.push(versionAtLeast(current, minimum)
+        ? { name: 'cloudflared features', state: 'passed', detail: 'Supports email-protected Quick Tunnels (--allowed-mail).' }
+        : { name: 'cloudflared features', state: 'warning', detail: `cloudflared ${current} cannot protect Quick Tunnels with email (needs ${minimum}+). Update it, for example with \`brew upgrade cloudflared\`.` });
+    }
     if (this.autostart) { const status = await this.autostart.status(); checks.push({ name: 'Launch at login', state: status.stale ? 'warning' : status.enabled ? 'passed' : 'skipped', detail: status.detail }); }
     return { ok: version.ok, checks };
   }
   close(): void { this.database?.close(); }
+}
+
+function sameList(a?: string[], b?: string[]): boolean { return JSON.stringify(a ?? []) === JSON.stringify(b ?? []); }
+function originEffects(origin?: OriginOptions): string[] {
+  if (!origin) return [];
+  return [
+    ...(origin.httpHostHeader ? [`Send Host: ${origin.httpHostHeader} to the local app.`] : []),
+    ...(origin.originServerName ? [`Expect the local HTTPS certificate for ${origin.originServerName}.`] : []),
+    ...(origin.allowPrivateNetwork ? ['Allow a non-loopback local address.'] : []),
+  ];
+}
+function originWarnings(origin?: OriginOptions): string[] {
+  return origin?.noTLSVerify ? ['Certificate checks to the local app are off. Prefer a trusted local certificate (mkcert, Herd, Valet) with "TLS server name".'] : [];
+}
+/** Two modules per character row (upper and lower half blocks), so the code stays square in a terminal. */
+function qrText(qr: { getModuleCount(): number; isDark(row: number, col: number): boolean }): string {
+  const size = qr.getModuleCount(); const margin = 2; const dark = (row: number, col: number) => row >= 0 && col >= 0 && row < size && col < size && qr.isDark(row, col);
+  const lines: string[] = [];
+  for (let row = -margin; row < size + margin; row += 2) {
+    let line = '';
+    for (let col = -margin; col < size + margin; col++) { const top = dark(row, col), bottom = dark(row + 1, col); line += top && bottom ? ' ' : top ? '▄' : bottom ? '▀' : '█'; }
+    lines.push(line);
+  }
+  return lines.join('\n');
 }
 
 export function createTunnelKitService(options: { dataDir?: string; cloudflaredExecutable?: string; runtime?: Omit<RuntimeInfo, 'logsDir' | 'desktopRuntimeDir'>; version?: string; packageName?: string } = {}): TunnelKitService {
@@ -366,9 +520,10 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
   const accounts = new AccountService({ store, accountsDir: paths.accountsDir, cloudflaredHome: path.join(os.homedir(), '.cloudflared'), adapterFor: adapter });
   const cloudflare = { version: () => adapter().version() };
   const certFor = (accountId?: string) => accounts.certPathFor(accountId) ?? process.env.TUNNEL_ORIGIN_CERT ?? path.join(os.homedir(), '.cloudflared', 'cert.pem');
-  const quickWorkflow = new QuickTunnelWorkflow({ store, supervisor, executable, runArgs: () => service?.connectorArgs('quick') ?? [] });
+  const logFileFor = (projectId: string) => path.join(paths.logsDir, 'connectors', `${projectId}.log`);
+  const quickWorkflow = new QuickTunnelWorkflow({ store, supervisor, executable, runArgs: () => service?.connectorArgs('quick') ?? [], metricsAddress, logFileFor, isolatedConfig: path.join(paths.projectsDir, 'quick-tunnel.yml') });
   const namedWorkflow = new NamedTunnelWorkflow({
-    store, supervisor, projectsDir: paths.projectsDir, executable, runArgs: () => service?.connectorArgs('named') ?? [],
+    store, supervisor, projectsDir: paths.projectsDir, executable, runArgs: () => service?.connectorArgs('named') ?? [], metricsAddress, logFileFor,
     cloudflareFor: accountId => adapter(accounts.certPathFor(accountId)),
     credentialsFileFor: (accountId, tunnelName) => accounts.credentialsFileFor(accountId, tunnelName),
     dnsFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }),
@@ -378,6 +533,7 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
     packageName: options.packageName ?? 'cloudflare-tunnel-kit', currentVersion: options.version, nodePath: runtime.nodePath, cliPath: runtime.cliPath,
     cloudflared: async () => { const found = findExecutable(executable()); const result = await adapter().version(); return { version: result.ok ? result.value.version : undefined, path: found }; },
   }) : undefined;
-  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache(), zoneFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }).zoneName() });
+  const feed = new ActivityFeed(200, event => store.addEvent({ projectId: event.projectId, severity: /failed|gave-up|unhealthy/.test(event.type) ? 'warning' : 'info', type: event.type, title: event.title, message: event.message }));
+  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, feed, logFileFor, diagnosticsDir: path.join(paths.logsDir, 'diagnostics'), autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache(), zoneFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }).zoneName() });
   return service;
 }

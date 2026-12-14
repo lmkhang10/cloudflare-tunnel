@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import path from 'node:path';
 
 const raw = process.argv.slice(2);
@@ -12,25 +13,51 @@ const options = {};
 const args = [];
 for (let index = 0; index < raw.length; index++) {
   const value = raw[index];
-  if (['--origincert', '--protocol', '--loglevel', '--config', '--credentials-file', '--output', '--url'].includes(value)) { options[value.slice(2)] = raw[++index]; continue; }
-  if (value === '--no-autoupdate' || value === '--overwrite-dns') { options[value.slice(2)] = true; continue; }
+  if (['--origincert', '--protocol', '--loglevel', '--config', '--credentials-file', '--output', '--url', '--metrics', '--http-host-header', '--origin-server-name'].includes(value)) { options[value.slice(2)] = raw[++index]; continue; }
+  if (value === '--allowed-mail') { (options['allowed-mail'] ??= []).push(raw[++index]); continue; }
+  if (value === '--no-autoupdate' || value === '--overwrite-dns' || value === '--no-tls-verify') { options[value.slice(2)] = true; continue; }
   args.push(value);
 }
 const command = args.join(' ');
 const fakeCert = account => `-----BEGIN ARGO TUNNEL TOKEN-----\n${Buffer.from(JSON.stringify({ zoneID: 'b'.repeat(32), accountID: account, apiToken: 'fake-api-token-value' })).toString('base64')}\n-----END ARGO TUNNEL TOKEN-----\n`;
 
+const QUICK_HOST = 'bulletin-tribe-catalog-pleasure.trycloudflare.com';
+// Running connectors answer on --metrics like cloudflared: /ready (200 once connected) and /quicktunnel.
+function serveMetrics({ ready = true, hostname = '' } = {}) {
+  if (!options.metrics) return;
+  const [host, port] = options.metrics.split(':');
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/ready') { res.statusCode = ready ? 200 : 503; return res.end(JSON.stringify({ status: res.statusCode, readyConnections: ready ? 4 : 0, connectorId: 'fake' })); }
+    if (req.url === '/quicktunnel') return res.end(JSON.stringify({ hostname }));
+    res.statusCode = 404; res.end('{}');
+  });
+  server.listen(Number(port), host);
+}
+
 if (scenario === 'quick-running') {
+  serveMetrics({ hostname: QUICK_HOST });
   console.log('INF Requesting new quick Tunnel on trycloudflare.com...');
   setTimeout(() => console.log('INF + https://bulletin-tribe-catalog-pleasure.trycloudflare.com'), 30);
   setInterval(() => console.log('DBG connector heartbeat'), 1000);
-} else if (scenario === 'connector-running') {
+} else if (scenario === 'quick-metrics-only') {
+  // The URL is only available from the metrics server, as when the log line format changes.
+  serveMetrics({ hostname: QUICK_HOST });
+  setInterval(() => console.log('DBG connector heartbeat'), 1000);
+} else if (scenario === 'connector-running' || scenario === 'connector-unready') {
+  serveMetrics({ ready: scenario === 'connector-running' });
   console.log('INF Registered tunnel connection');
   setInterval(() => console.log('DBG connector heartbeat'), 1000);
 } else if (scenario === 'connector-crash') {
   console.log('INF Registered tunnel connection');
   setTimeout(() => process.exit(1), 50);
 } else if (args[0] === '--version') {
-  console.log('cloudflared version 2026.8.0');
+  console.log(`cloudflared version ${process.env.FAKE_CLOUDFLARED_VERSION ?? '2026.8.0'}`);
+} else if (args[0] === 'tunnel' && args[1] === 'cleanup') {
+  console.log(`Cleaned up connections for ${args[2]}`);
+} else if (args[0] === 'tunnel' && args[1] === 'diag') {
+  writeFileSync(path.join(process.cwd(), 'cloudflared-diag-2026-12-14T00-00-00Z.zip'), 'zip');
+  console.log('Diagnostic file written: cloudflared-diag-2026-12-14T00-00-00Z.zip');
 } else if (scenario === 'auth-stale' && command === 'tunnel list') {
   console.error('Unable to authenticate origin certificate: token is invalid or revoked');
   process.exitCode = 1;

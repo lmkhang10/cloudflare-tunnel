@@ -99,4 +99,12 @@ export const migrations: Migration[] = [{
     ALTER TABLE tunnels ADD COLUMN account_id TEXT REFERENCES cloudflare_accounts(id) ON DELETE SET NULL;
     ALTER TABLE projects ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 0;
   `,
+}, {
+  version: 3,
+  sql: `
+    ALTER TABLE tunnels ADD COLUMN origin_json TEXT;
+    ALTER TABLE tunnels ADD COLUMN allowed_emails_json TEXT;
+    ALTER TABLE tunnels ADD COLUMN routed_hostname TEXT;
+    CREATE INDEX IF NOT EXISTS events_project_created ON events(project_id, created_at);
+  `,
 }];

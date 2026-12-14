@@ -1,6 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import path from 'node:path';
 import { redact } from '../core/redact.js';
+
+const LOG_ROTATE_BYTES = 1024 * 1024;
 
 export type ManagedProcessState = 'starting' | 'running' | 'stopping' | 'stopped' | 'failed';
 
@@ -11,15 +15,27 @@ export class ManagedSession {
   private logText = '';
   private readonly events = new EventEmitter();
 
-  constructor(readonly key: string, readonly child: ChildProcess, private readonly maxLogBytes: number) {
+  constructor(readonly key: string, readonly child: ChildProcess, private readonly maxLogBytes: number, readonly metricsAddress?: string, private readonly logFile?: string) {
     this.pid = child.pid;
+    if (logFile) { try { mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 }); this.appendFile(`--- connector started ${this.startedAt} ---\n`); } catch {} }
   }
 
   markExited(): void { this.events.emit('exit'); }
 
   append(value: string): void {
-    this.logText = Buffer.from(this.logText + redact(value)).subarray(-this.maxLogBytes).toString('utf8');
+    const safe = redact(value);
+    this.logText = Buffer.from(this.logText + safe).subarray(-this.maxLogBytes).toString('utf8');
+    this.appendFile(safe);
     this.events.emit('output', this.logText);
+  }
+
+  /** Keeps logs across restarts of the background service; rotates to `.1` at 1 MB. */
+  private appendFile(text: string): void {
+    if (!this.logFile) return;
+    try {
+      try { if (statSync(this.logFile).size > LOG_ROTATE_BYTES) renameSync(this.logFile, `${this.logFile}.1`); } catch {}
+      appendFileSync(this.logFile, text, { mode: 0o600 });
+    } catch { /* A full disk must not stop the connector. */ }
   }
 
   logs(): string { return this.logText; }
@@ -57,11 +73,12 @@ export class ProcessSupervisor {
 
   constructor(options: { maxLogBytes?: number } = {}) { this.maxLogBytes = options.maxLogBytes ?? 256 * 1024; }
 
-  async start(options: { key: string; executable: string; args: string[]; env?: NodeJS.ProcessEnv; cwd?: string }): Promise<ManagedSession> {
+  /** `metricsAddress` is where this connector's `--metrics` server listens; `logFile` keeps its output on disk. */
+  async start(options: { key: string; executable: string; args: string[]; env?: NodeJS.ProcessEnv; cwd?: string; metricsAddress?: string; logFile?: string }): Promise<ManagedSession> {
     const existing = this.sessions.get(options.key);
     if (existing && ['starting', 'running', 'stopping'].includes(existing.state)) throw new Error(`A connector is already running for ${options.key}.`);
     const child = spawn(options.executable, options.args, { cwd: options.cwd, env: options.env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    const session = new ManagedSession(options.key, child, this.maxLogBytes);
+    const session = new ManagedSession(options.key, child, this.maxLogBytes, options.metricsAddress, options.logFile);
     this.sessions.set(options.key, session);
     child.stdout?.on('data', chunk => session.append(chunk.toString('utf8')));
     child.stderr?.on('data', chunk => session.append(chunk.toString('utf8')));
@@ -76,9 +93,9 @@ export class ProcessSupervisor {
     });
   }
 
-  status(key: string): { state: ManagedProcessState; pid?: number; logs: string } {
+  status(key: string): { state: ManagedProcessState; pid?: number; logs: string; metricsAddress?: string; startedAt?: string } {
     const session = this.sessions.get(key);
-    return session ? { state: session.state, pid: session.pid, logs: session.logs() } : { state: 'stopped', logs: '' };
+    return session ? { state: session.state, pid: session.pid, logs: session.logs(), metricsAddress: session.metricsAddress, startedAt: session.startedAt } : { state: 'stopped', logs: '' };
   }
 
   async stop(key: string, graceMs = 2_000): Promise<{ stopped: boolean; forceRequired: boolean }> {

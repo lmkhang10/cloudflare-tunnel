@@ -2,18 +2,32 @@ import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { redactValue } from '../core/redact.js';
 import type { Profile, TunnelKind, WorkflowStepState } from '../core/types.js';
+import type { OriginOptions } from '../core/origin-options.js';
 
 export interface SavedProject { id: string; displayName: string; path: string; profile: Profile; autoStart: boolean; createdAt: string; updatedAt: string; }
 export interface SavedWorkflow { id: string; projectId: string; kind: TunnelKind; state: WorkflowStepState; currentStep?: string; steps: SavedWorkflowStep[]; }
 export interface SavedWorkflowStep { name: string; state: WorkflowStepState; attempts: number; effects: string[]; safeResult: unknown; error?: unknown; }
 export interface SavedSession { id: string; projectId: string; processKey: string; pid?: number; state: string; ephemeralUrl?: string; ephemeralUrlExpired: boolean; startedAt: string; stoppedAt?: string; }
-export interface SavedTunnel { id: string; projectId: string; kind: TunnelKind; name?: string; uuid?: string; hostname?: string; localUrl?: string; configPath?: string; credentialsPath?: string; accountId?: string; }
+export interface SavedTunnel {
+  id: string; projectId: string; kind: TunnelKind; name?: string; uuid?: string; hostname?: string; localUrl?: string; configPath?: string; credentialsPath?: string; accountId?: string;
+  /** How cloudflared reaches the local app (ingress originRequest). */
+  origin?: OriginOptions;
+  /** Quick Tunnel only: emails allowed through the one-time PIN gate (`--allowed-mail`). */
+  allowedEmails?: string[];
+  /** The hostname whose DNS route is known to point at this tunnel, so a start can skip routing it again. */
+  routedHostname?: string;
+}
+export interface SavedEvent { id: string; projectId?: string; severity: string; type: string; title: string; message: string; createdAt: string; }
 export interface SavedAccount { id: string; label: string; accountTag?: string; certPath: string; source: 'login' | 'import'; status: string; lastVerifiedAt?: string; createdAt: string; updatedAt: string; }
 
 function safeJson(value: unknown): string { return JSON.stringify(redactValue(value)); }
 const projectColumns = 'id, display_name, path, profile, auto_start, created_at, updated_at';
 function projectRow(row: any): SavedProject { return { id: row.id, displayName: row.display_name, path: row.path, profile: row.profile, autoStart: Boolean(row.auto_start), createdAt: row.created_at, updatedAt: row.updated_at }; }
-function tunnelRow(row: any): SavedTunnel { return { id: row.id, projectId: row.project_id, kind: row.kind, name: row.name ?? undefined, uuid: row.uuid ?? undefined, hostname: row.hostname ?? undefined, localUrl: row.local_url ?? undefined, configPath: row.config_path ?? undefined, credentialsPath: row.credentials_path ?? undefined, accountId: row.account_id ?? undefined }; }
+function parseJson<T>(value: unknown): T | undefined { if (typeof value !== 'string' || !value) return undefined; try { return JSON.parse(value) as T; } catch { return undefined; } }
+function tunnelRow(row: any): SavedTunnel {
+  const origin = parseJson<OriginOptions>(row.origin_json); const allowedEmails = parseJson<string[]>(row.allowed_emails_json);
+  return { id: row.id, projectId: row.project_id, kind: row.kind, name: row.name ?? undefined, uuid: row.uuid ?? undefined, hostname: row.hostname ?? undefined, localUrl: row.local_url ?? undefined, configPath: row.config_path ?? undefined, credentialsPath: row.credentials_path ?? undefined, accountId: row.account_id ?? undefined, origin: origin && Object.keys(origin).length ? origin : undefined, allowedEmails: allowedEmails?.length ? allowedEmails : undefined, routedHostname: row.routed_hostname ?? undefined };
+}
 function accountRow(row: any): SavedAccount { return { id: row.id, label: row.label, accountTag: row.account_tag ?? undefined, certPath: row.cert_path, source: row.source, status: row.status, lastVerifiedAt: row.last_verified_at ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at }; }
 
 export class StateStore {
@@ -65,11 +79,14 @@ export class StateStore {
   saveTunnel(input: Omit<SavedTunnel, 'id'>): SavedTunnel {
     const existing = this.db.prepare('SELECT id FROM tunnels WHERE project_id=? ORDER BY updated_at DESC LIMIT 1').get(input.projectId) as { id: string } | undefined;
     const id = existing?.id ?? crypto.randomUUID(); const now = new Date().toISOString();
-    this.db.prepare(`INSERT INTO tunnels(id, project_id, kind, name, uuid, hostname, local_url, config_path, credentials_path, account_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const origin = input.origin && Object.keys(input.origin).length ? JSON.stringify(input.origin) : null;
+    const allowedEmails = input.allowedEmails?.length ? JSON.stringify(input.allowedEmails) : null;
+    this.db.prepare(`INSERT INTO tunnels(id, project_id, kind, name, uuid, hostname, local_url, config_path, credentials_path, account_id, origin_json, allowed_emails_json, routed_hostname, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, name=excluded.name, uuid=excluded.uuid, hostname=excluded.hostname,
-      local_url=excluded.local_url, config_path=excluded.config_path, credentials_path=excluded.credentials_path, account_id=excluded.account_id, updated_at=excluded.updated_at`)
-      .run(id, input.projectId, input.kind, input.name ?? null, input.uuid ?? null, input.hostname ?? null, input.localUrl ?? null, input.configPath ?? null, input.credentialsPath ?? null, input.accountId ?? null, now, now);
+      local_url=excluded.local_url, config_path=excluded.config_path, credentials_path=excluded.credentials_path, account_id=excluded.account_id,
+      origin_json=excluded.origin_json, allowed_emails_json=excluded.allowed_emails_json, routed_hostname=excluded.routed_hostname, updated_at=excluded.updated_at`)
+      .run(id, input.projectId, input.kind, input.name ?? null, input.uuid ?? null, input.hostname ?? null, input.localUrl ?? null, input.configPath ?? null, input.credentialsPath ?? null, input.accountId ?? null, origin, allowedEmails, input.routedHostname ?? null, now, now);
     return { id, ...input };
   }
 
@@ -196,6 +213,25 @@ export class StateStore {
   listOpenSessions(): SavedSession[] {
     const rows = this.db.prepare("SELECT * FROM process_sessions WHERE state='running' AND stopped_at IS NULL").all() as any[];
     return rows.map(row => ({ id: row.id, projectId: row.project_id, processKey: row.process_key, pid: row.pid ?? undefined, state: row.state, ephemeralUrl: row.ephemeral_url ?? undefined, ephemeralUrlExpired: Boolean(row.ephemeral_url_expired), startedAt: row.started_at }));
+  }
+
+  /** Keeps the newest events per project (and for the app), so the history stays small. */
+  addEvent(input: { projectId?: string; severity: string; type: string; title: string; message: string }, keep = 200): SavedEvent {
+    const id = crypto.randomUUID(); const createdAt = new Date().toISOString();
+    // A project removed meanwhile would violate the foreign key; record the event without it.
+    const projectId = input.projectId && this.db.prepare('SELECT 1 FROM projects WHERE id=?').get(input.projectId) ? input.projectId : null;
+    this.db.prepare('INSERT INTO events(id, project_id, severity, message, safe_data_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, projectId, input.severity, input.message, safeJson({ type: input.type, title: input.title }), createdAt);
+    this.db.prepare(`DELETE FROM events WHERE project_id IS ? AND id NOT IN (SELECT id FROM events WHERE project_id IS ? ORDER BY created_at DESC, rowid DESC LIMIT ?)`).run(projectId, projectId, keep);
+    return { id, projectId: projectId ?? undefined, severity: input.severity, type: input.type, title: input.title, message: input.message, createdAt };
+  }
+
+  listEvents(options: { projectId?: string; limit?: number } = {}): SavedEvent[] {
+    const limit = Math.min(Math.max(options.limit ?? 50, 1), 500);
+    const rows = (options.projectId
+      ? this.db.prepare('SELECT * FROM events WHERE project_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(options.projectId, limit)
+      : this.db.prepare('SELECT * FROM events ORDER BY created_at DESC, rowid DESC LIMIT ?').all(limit)) as any[];
+    return rows.map(row => { const data = parseJson<{ type?: string; title?: string }>(row.safe_data_json) ?? {}; return { id: row.id, projectId: row.project_id ?? undefined, severity: row.severity, type: data.type ?? 'service', title: data.title ?? '', message: row.message, createdAt: row.created_at }; });
   }
 
   stopSession(id: string): void {

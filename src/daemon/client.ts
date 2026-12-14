@@ -32,6 +32,13 @@ export function remoteService(client: DaemonClient): any {
     start: (id: string) => project(id, 'start'), stop: (id: string) => project(id, 'stop'),
     restart: (id: string) => project(id, 'restart'), retry: (id: string) => project(id, 'retry'), replaceDns: (id: string) => project(id, 'replace-dns'),
     checkProjectDns: (id: string) => project(id, 'dns-check'), flushDnsCache: () => client.post('/api/dns/flush'),
+    resolveProjectId: async (reference: string) => (await client.get(`/api/resolve?ref=${encodeURIComponent(reference)}`)).projectId,
+    projectLogs: async (id: string, options: { lines?: number } = {}) => (await client.get(`/api/projects/${encodeURIComponent(id)}/logs?lines=${options.lines ?? 200}`)).logs,
+    publicUrlQr: (id: string) => client.get(`/api/projects/${encodeURIComponent(id)}/qr`),
+    updateProject: (id: string, input: unknown) => client.post(`/api/projects/${encodeURIComponent(id)}/update`, input),
+    deleteProject: (id: string) => project(id, 'delete'), removeLocal: (id: string) => project(id, 'remove-local'),
+    updateProjectSettings: (id: string, input: unknown) => client.post(`/api/projects/${encodeURIComponent(id)}/settings`, input),
+    collectDiagnostics: (id: string) => project(id, 'diagnostics'), cleanupConnections: (id: string) => project(id, 'cleanup-connections'),
     close: () => undefined,
   };
 }
