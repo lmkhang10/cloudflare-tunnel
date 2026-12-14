@@ -23,6 +23,7 @@ function fakeCloudflare(profile = DEFAULT_PROFILE) {
     if (api === `${base}/devices/policy/fallback_domains`) return ok(profile.fallback);
     if (api === `${base}/devices/policy/exclude`) return ok(profile.exclude);
     if (api === `${base}/devices/policy/include`) return ok(profile.include);
+    if (api === `${base}/zerotrust/subnets/initial_resolved_ip/v4`) return profile.initial ? ok(profile.initial) : new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), { status: 403 });
     return new Response(JSON.stringify({ success: false, errors: [{ message: `unexpected ${method} ${api}` }] }), { status: 404 });
   };
   return state;
@@ -53,12 +54,15 @@ test('route targets tell hostnames from ranges and route ids', () => {
 });
 
 test('warnings name the WARP settings that keep a hostname route from working', () => {
-  const [fallback, split] = hostnameRouteWarnings('nas.home', { fallbackDomains: ['home'], exclude: ['100.64.0.0/10'] });
-  assert.match(fallback, /"\.home" is in Local Domain Fallback/);
-  assert.match(split, /leaves 100\.64\.0\.0\/10 out of WARP, which covers 100\.80\.0\.0\/16/);
-  assert.deepEqual(hostnameRouteWarnings('nas.office.example', { fallbackDomains: ['home'], exclude: ['10.0.0.0/8'] }), []);
-  assert.match(hostnameRouteWarnings('nas.office.example', { fallbackDomains: [], include: ['10.0.0.0/8'] })[0], /Include mode without 100\.80\.0\.0\/16/);
-  assert.deepEqual(hostnameRouteWarnings('nas.office.example', { fallbackDomains: [], include: ['100.64.0.0/10'] }), []);
+  const warnings = hostnameRouteWarnings('nas.home', { fallbackDomains: ['home'], exclude: ['100.64.0.0/10'] });
+  assert.equal(warnings.length, 1, 'the default range goes through WARP whatever Split Tunnels says');
+  assert.match(warnings[0], /"\.home" is in Local Domain Fallback/);
+  assert.deepEqual(hostnameRouteWarnings('nas.office.example', { fallbackDomains: [], include: ['10.0.0.0/8'], initialIps: { v4: '172.64.128.0/20', custom: false } }), []);
+  // A custom range has to be routed through WARP by Split Tunnels.
+  const custom = { v4: '100.80.0.0/16', custom: true };
+  assert.match(hostnameRouteWarnings('nas.office.example', { fallbackDomains: [], exclude: ['100.64.0.0/10'], initialIps: custom })[0], /leaves 100\.64\.0\.0\/10 out of WARP, which covers 100\.80\.0\.0\/16, the account's custom range/);
+  assert.match(hostnameRouteWarnings('nas.office.example', { fallbackDomains: [], include: ['10.0.0.0/8'], initialIps: custom })[0], /Include mode without 100\.80\.0\.0\/16/);
+  assert.deepEqual(hostnameRouteWarnings('nas.office.example', { fallbackDomains: [], include: ['100.64.0.0/10'], initialIps: custom }), []);
 });
 
 test('adds, lists and removes hostname routes of the project tunnel only', async () => {
@@ -66,8 +70,8 @@ test('adds, lists and removes hostname routes of the project tunnel only', async
   const h = await harness(cloudflare, async hostname => hostname !== 'nas.home');
   const added = await h.edge.addHostnameRoute(h.project.id, 'NAS.home');
   assert.deepEqual([added.route.hostname, added.route.tunnelId, added.route.comment], ['nas.home', TUNNEL, 'cftunnel: NAS']);
-  assert.match(added.warnings[0], /Local Domain Fallback/); assert.match(added.warnings[1], /100\.64\.0\.0\/10/);
-  assert.match(added.warnings[2], /does not resolve on this computer/);
+  assert.match(added.warnings[0], /Local Domain Fallback/);
+  assert.match(added.warnings[1], /does not resolve on this computer/, 'no Split Tunnels warning: the subnet cannot be read, so the default range is assumed');
   await assert.rejects(h.edge.addHostnameRoute(h.project.id, 'nas.home'), /already goes through this tunnel/);
   await h.edge.addHostnameRoute(h.project.id, 'wiki.office.example');
   assert.deepEqual((await h.edge.hostnameRoutes(h.project.id)).map(route => route.hostname), ['nas.home', 'wiki.office.example'], 'another tunnel\'s routes are left out');
@@ -89,4 +93,21 @@ test('a profile that cannot be read becomes a warning, not a failure', async () 
   assert.match(added.warnings[0], /Could not read the WARP device profile/);
   assert.equal(added.warnings.length, 2);
   await h.dispose();
+});
+
+test('a custom initial resolved range read from the account is checked against Split Tunnels', async () => {
+  const cloudflare = fakeCloudflare({ ...DEFAULT_PROFILE, fallback: [], initial: { network: '100.80.0.0/16', is_default_network: false } });
+  const h = await harness(cloudflare);
+  const added = await h.edge.addHostnameRoute(h.project.id, 'wiki.office.example');
+  assert.match(added.warnings[0], /covers 100\.80\.0\.0\/16, the account's custom range/);
+  await h.dispose();
+});
+
+test('route changes on an old cloudflared point to the update', async () => {
+  const { routesNeedNewerCloudflared } = await import('../dist/app/service.js');
+  assert.equal(routesNeedNewerCloudflared('2026.9.2'), true);
+  assert.equal(routesNeedNewerCloudflared('2025.12.0'), true);
+  assert.equal(routesNeedNewerCloudflared('2026.10.0'), false);
+  assert.equal(routesNeedNewerCloudflared('2027.1.0'), false);
+  assert.equal(routesNeedNewerCloudflared('DEV'), false);
 });

@@ -446,7 +446,7 @@ export class TunnelKitService {
     const { tunnel, adapter } = this.routeContext(projectId);
     const network = normalizeRouteCidr(cidr, { allowPublic: options.allowPublic });
     if (options.vnet !== undefined && !/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,99}$/.test(options.vnet)) throw new Error('--vnet must be a virtual network name or id.');
-    routeValue(await adapter.addRoute!(network, tunnel.uuid, { vnet: options.vnet, comment: `cftunnel: ${this.store.getProject(projectId).displayName}`.slice(0, 100) }));
+    routeValue(await adapter.addRoute!(network, tunnel.uuid, { vnet: options.vnet, comment: `cftunnel: ${this.store.getProject(projectId).displayName}`.slice(0, 100) }), true);
     this.record(projectId, 'service', 'Added network route', `${network} now goes through this tunnel for WARP clients.`);
     const excluded = warpExcludeOverlaps(network);
     const warnings = [
@@ -479,7 +479,7 @@ export class TunnelKitService {
     const matches = routes.filter(route => route.id === target || route.network === target || route.network === normalized);
     if (!matches.length) throw new Error(`This project has no route ${target}. See \`cftk network list\`.`);
     if (matches.length > 1) throw new Error(`${target} is routed in several virtual networks. Remove it by route id instead.`);
-    routeValue(await adapter.deleteRoute!(matches[0].id));
+    routeValue(await adapter.deleteRoute!(matches[0].id), true);
     this.record(projectId, 'service', 'Removed network route', `${matches[0].network} no longer goes through this tunnel.`);
     return { removed: matches[0] };
   }
@@ -745,7 +745,7 @@ export class TunnelKitService {
 
   private async localDoctor(): Promise<{ ok: boolean; checks: DoctorCheck[] }> {
     const version = await this.cloudflare.version();
-    const checks: DoctorCheck[] = [{ name: 'Node.js', state: 'passed', detail: process.version }, { name: 'cloudflared', state: version.ok ? 'passed' : 'failed', detail: version.ok ? version.value.version : version.error.summary }];
+    const checks: DoctorCheck[] = [{ name: 'Node.js', state: 'passed', detail: process.version }, { name: 'cloudflared', state: version.ok ? (routesNeedNewerCloudflared(version.value.version) ? 'warning' : 'passed') : 'failed', detail: version.ok ? (routesNeedNewerCloudflared(version.value.version) ? `${version.value.version}. Adding or removing network routes needs 2026.10 or later, because Cloudflare retired the route endpoints older versions use.` : version.value.version) : version.error.summary, ...(version.ok && routesNeedNewerCloudflared(version.value.version) ? { fix: 'brew upgrade cloudflared' } : {}) }];
     if (this.accounts) { const count = this.store.listAccounts().length; checks.push({ name: 'Cloudflare accounts', state: count ? 'passed' : 'warning', detail: count ? `${count} connected` : 'None connected yet. Custom domains need one; Quick Tunnels do not.' }); }
     if (version.ok) {
       const current = version.value.version; const minimum = CLOUDFLARED_FEATURES.allowedMail;
@@ -816,8 +816,16 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
   return service;
 }
 
-function routeValue<T>(result: { ok: true; value: T } | { ok: false; error: any }): T {
+function routeValue<T>(result: { ok: true; value: T } | { ok: false; error: any }, change = false): T {
   if (result.ok) return result.value;
   const error = result.error ?? {};
-  throw Object.assign(new Error(error.summary ?? error.reason ?? error.title ?? 'cloudflared could not change the network routes.'), { code: error.code, detail: error.stderr });
+  // Cloudflare removed the CIDR-addressed route endpoints on 2026-10-05; older cloudflared still calls them.
+  const hint = change ? ' If cloudflared is older than 2026.10, update it: Cloudflare retired the route endpoints older versions use.' : '';
+  throw Object.assign(new Error(`${error.summary ?? error.reason ?? error.title ?? 'cloudflared could not change the network routes.'}${hint}`), { code: error.code, detail: error.stderr });
+}
+
+/** Whether a cloudflared version (YYYY.M.P) predates the route API change of 2026-10-05. */
+export function routesNeedNewerCloudflared(version: string): boolean {
+  const [year, month] = version.split('.').map(Number);
+  return Number.isFinite(year) && Number.isFinite(month) && (year < 2026 || (year === 2026 && month < 10));
 }

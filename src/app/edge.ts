@@ -2,7 +2,7 @@ import type { StateStore, SavedTunnel, TunnelNoCache, TunnelOffline, TunnelWaf }
 import { DEFAULT_LOGIN_PATHS, LOGIN_LIMIT_DESCRIPTION, LOGIN_LIMIT_PERIOD, PROTECTION_DESCRIPTION, loginLimitRule, normalizeCountries, normalizeLoginPaths, normalizeLoginRequests, protectionExpression } from '../core/waf.js';
 import { EdgeApiError, type ZoneInfo, type ZoneRule, type ZoneRuleInput } from '../providers/cloudflare-edge.js';
 import { lookup } from 'node:dns/promises';
-import { GATEWAY_INITIAL_IPS, hostnameRouteWarnings, normalizeRouteHostname, type HostnameRoute } from '../core/private-network.js';
+import { hostnameRouteWarnings, normalizeRouteHostname, type HostnameRoute } from '../core/private-network.js';
 import { WORKERS_FREE_DAILY_REQUESTS, ruleUsage, ruleWarnings, workersWarning, zoneLimits, type RuleUsage } from '../core/quota.js';
 
 export interface QuotaProject { projectId: string; name: string; hostname: string; access: boolean; offline: boolean; noCache: boolean; waf: boolean; }
@@ -439,7 +439,7 @@ export class EdgeManager {
     const route = await client.addHostnameRoute(hostname, tunnel.uuid!, `cftunnel: ${this.store.getProject(projectId).displayName}`.slice(0, 100));
     const warnings: string[] = [];
     try { warnings.push(...hostnameRouteWarnings(hostname, await client.warpProfile())); }
-    catch (error) { warnings.push(`Could not read the WARP device profile (${message(error)}). Check that ${hostname}'s suffix is not in Local Domain Fallback and that Split Tunnels sends ${GATEWAY_INITIAL_IPS} through WARP.`); }
+    catch (error) { warnings.push(`Could not read the WARP device profile (${message(error)}). Check that ${hostname}'s suffix is not in Local Domain Fallback.`); }
     if (!await this.resolves(hostname)) warnings.push(`${hostname} does not resolve on this computer. cloudflared looks it up here, so add it to this computer's DNS or /etc/hosts.`);
     warnings.push('Every device enrolled in this Zero Trust organization can reach it through this computer. Gateway must proxy TCP and UDP (Zero Trust → Settings → Network).');
     return { route, warnings };

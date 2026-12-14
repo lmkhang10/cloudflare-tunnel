@@ -77,9 +77,18 @@ export function parseRoutes(json: string): NetworkRoute[] {
 /** A private hostname sent through a tunnel to WARP clients (Zero Trust → Networks → Routes → Hostname routes). */
 export interface HostnameRoute { id: string; hostname: string; tunnelId: string; tunnelName?: string; comment: string; createdAt?: string; }
 /** WARP client settings that decide whether a hostname route can work on a device. */
-export interface WarpProfile { fallbackDomains: string[]; exclude?: string[]; include?: string[]; }
-/** Gateway answers a hostname route with an address from this range, which must go through WARP. */
-export const GATEWAY_INITIAL_IPS = '100.80.0.0/16';
+export interface WarpProfile {
+  fallbackDomains: string[]; exclude?: string[]; include?: string[];
+  /** The account's initial resolved IP ranges; `custom` when the IPv4 one was changed from Cloudflare's default. */
+  initialIps?: { v4: string; v6?: string; custom: boolean };
+}
+/**
+ * Gateway answers a hostname route with an address from these ranges ("initial resolved IPs"). Since 2026-08-11
+ * the default is public space that WARP always sends through the tunnel; before, it was 100.80.0.0/16, inside the
+ * CGNAT range that Split Tunnels excludes by default. Only the IPv4 range can be changed, per account.
+ */
+export const GATEWAY_INITIAL_IPS = '172.64.128.0/20';
+export const GATEWAY_INITIAL_IPS_V6 = '2606:4700:cf1:4000::/64';
 
 /** Whether a route target names a host rather than an IP range: it has a letter outside an IPv6 address. */
 export function isRouteHostname(value: string): boolean { return !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim()) && !value.includes(':') && !value.includes('/') && /[a-z_]/i.test(value); }
@@ -102,12 +111,15 @@ export function hostnameRouteWarnings(hostname: string, profile: WarpProfile): s
   const warnings: string[] = [];
   const suffix = fallbackSuffix(hostname, profile.fallbackDomains);
   if (suffix) warnings.push(`".${suffix}" is in Local Domain Fallback, so WARP devices look up ${hostname} on their own network instead of asking Gateway, and the route is never used. Remove "${suffix}" there (Zero Trust → Team & Resources → Devices → Device profiles → Local Domain Fallback), or use a name outside it.`);
-  const gateway = parse(GATEWAY_INITIAL_IPS)!;
+  // Cloudflare's default range goes through WARP whatever Split Tunnels says; a custom range has to be routed.
+  const initial = profile.initialIps ?? { v4: GATEWAY_INITIAL_IPS, custom: false };
+  const gateway = parse(initial.v4);
+  if (!initial.custom || !gateway) return warnings;
   if (profile.include) {
-    if (!profile.include.some(item => { const range = parse(item); return range && contains(range, gateway); })) warnings.push(`Split Tunnels is in Include mode without ${GATEWAY_INITIAL_IPS}. Add it: Gateway answers hostname routes with addresses from that range.`);
+    if (!profile.include.some(item => { const range = parse(item); return range && contains(range, gateway); })) warnings.push(`Split Tunnels is in Include mode without ${initial.v4}, the account's custom range for hostname routes. Add it, or Gateway's answers for ${hostname} never reach the tunnel.`);
   } else {
     const blocking = (profile.exclude ?? []).filter(item => { const range = parse(item); return range && overlaps(range, gateway); });
-    if (blocking.length) warnings.push(`Split Tunnels leaves ${blocking.join(', ')} out of WARP, which covers ${GATEWAY_INITIAL_IPS}, the addresses Gateway gives hostname routes. Remove ${blocking.join(', ')} from the Exclude list, adding back the parts you still want excluded.`);
+    if (blocking.length) warnings.push(`Split Tunnels leaves ${blocking.join(', ')} out of WARP, which covers ${initial.v4}, the account's custom range for hostname routes. Remove ${blocking.join(', ')} from the Exclude list (adding back the parts you still want excluded), or set the range back to Cloudflare's default ${GATEWAY_INITIAL_IPS}.`);
   }
   return warnings;
 }

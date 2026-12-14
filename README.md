@@ -194,7 +194,7 @@ cftk network list myproject
 cftk network remove myproject 192.168.1.0/24
 ```
 
-Only private ranges are accepted unless you pass `--allow-public`; loopback and link-local ranges are refused. Two things to set in the Zero Trust dashboard:
+Only private ranges are accepted unless you pass `--allow-public`; loopback and link-local ranges are refused. Adding and removing routes needs cloudflared 2026.10 or later, since Cloudflare retired the route endpoints older versions use on 2026-10-05 (`cftk doctor` warns about an older one). Two things to set in the Zero Trust dashboard:
 
 - WARP leaves 10/8, 172.16/12, 192.168/16 and 100.64/10 out of the tunnel by default. Remove your range from **Split Tunnels** in the device profile, or switch it to Include mode with only your range.
 - Every enrolled device can reach the route. Add a Gateway network policy if only some people should.
@@ -211,7 +211,7 @@ cftk network remove myproject nas.office.example
 This uses Cloudflare's hostname routes, which need an [API token](#the-api-token) with the account permission **Cloudflare Tunnel → Edit**. When you add one, cftk reads the default WARP device profile and says what would stop it from working:
 
 - **Local Domain Fallback**: names under a listed suffix are looked up on the device's own network and never reach Gateway. The default list includes `home`, `local`, `lan`, `internal` and `localhost`, so pick a name outside it (a subdomain of a domain you own works) or remove the suffix there.
-- **Split Tunnels**: Gateway answers hostname routes with an address in `100.80.0.0/16`. The default Exclude list has `100.64.0.0/10`, which covers it, so remove it (adding back the parts you still want excluded).
+- **Split Tunnels**: Gateway answers hostname routes with an address from the account's initial resolved IP range. Cloudflare's default (`172.64.128.0/20` since August 2026) always goes through WARP, so nothing needs changing. A custom range must be routed through WARP; cftk reads the range and says when Split Tunnels leaves it out.
 - Gateway must proxy TCP and UDP (Zero Trust → Settings → Network).
 
 A project's routes, by range and by name, are listed in its **Details** in the dashboard and by `cftk network list`. Deleting the project also deletes its routes.

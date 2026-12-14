@@ -185,7 +185,10 @@ export class CloudflareEdgeClient {
     const [fallback, exclude, include] = await Promise.all([this.rest('GET', `${base}/fallback_domains`), this.rest('GET', `${base}/exclude`), this.rest('GET', `${base}/include`)]) as any[];
     const list = (rows: any, key: string) => Array.isArray(rows) ? rows.map(row => String(row?.[key] ?? '')).filter(Boolean) : undefined;
     const included = list(include, 'address');
-    return { fallbackDomains: list(fallback, 'suffix') ?? [], exclude: list(exclude, 'address'), include: included?.length ? included : undefined };
+    // The initial resolved IP range is read separately: a token without that permission still gets the profile checks.
+    const subnet = await this.rest('GET', `/accounts/${encodeURIComponent(this.accountTag)}/zerotrust/subnets/initial_resolved_ip/v4`).catch(() => undefined) as any;
+    const initialIps = subnet?.network ? { v4: String(subnet.network), custom: subnet.is_default_network === false } : undefined;
+    return { fallbackDomains: list(fallback, 'suffix') ?? [], exclude: list(exclude, 'address'), include: included?.length ? included : undefined, initialIps };
   }
 
   private routeError(error: unknown): unknown {
