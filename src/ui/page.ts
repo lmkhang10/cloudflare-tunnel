@@ -241,7 +241,11 @@ input[aria-invalid=true]{border-color:var(--danger)}
 .details{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--sp-3) var(--sp-4);display:grid;gap:var(--sp-3)}
 .kv{display:grid;grid-template-columns:150px 1fr;gap:6px var(--sp-3);font-size:var(--fs-sm)}.kv>span{color:var(--text-2)}
 .check-action{margin-top:6px;justify-self:start}
-.traffic{display:grid;gap:var(--sp-2)}.traffic-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2)}.spark{width:100%;height:40px;fill:var(--accent,#f38020)}
+.traffic{display:grid;gap:var(--sp-2)}
+.traffic-finding{padding:6px 10px;border-left:3px solid var(--warning);background:var(--warning-soft);border-radius:4px;font-size:var(--fs-sm)}
+.traffic-paths table{width:100%;border-collapse:collapse;margin-top:4px;font-size:var(--fs-xs);table-layout:fixed}
+.traffic-paths td{padding:3px 6px 3px 0;border-top:1px solid var(--border)}.traffic-paths .status{width:38px;font-weight:600}.traffic-paths .num{width:56px;text-align:right;padding-right:12px;font-variant-numeric:tabular-nums}
+.traffic-paths .path{font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.traffic-paths .s5{color:var(--danger)}.traffic-paths .s4{color:var(--warning)}.traffic-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2)}.spark{width:100%;height:40px;fill:var(--accent,#f38020)}
 .details pre,.result-box pre{margin:0;max-height:220px;overflow:auto;padding:var(--sp-3);border-radius:var(--r-md);background:#0d1117;color:#d6deeb;white-space:pre-wrap;word-break:break-all}
 .empty-state{padding:var(--sp-8) var(--sp-5);text-align:center}
 .empty-state p{color:var(--text-2);margin:var(--sp-1) 0 var(--sp-5)}
@@ -536,7 +540,18 @@ function trafficHtml(id){const t=trafficCache[id];const button='<button type="bu
   return '<div class="traffic"><div class="traffic-head"><b>Traffic, last '+s.hours+'h</b>'+button+'</div>'
     +'<div class="kv"><span>Requests</span><b>'+n(s.requests)+'</b><span>Visits</span><b>'+n(s.visits)+'</b><span>Data served</span><b>'+esc(bytes(s.bytes))+'</b><span>Responses</span><span>2xx '+n(s.classes['2xx'])+' · 3xx '+n(s.classes['3xx'])+' · 4xx '+n(s.classes['4xx'])+pct(s.clientErrorRate)+' · <b'+(s.serverErrorRate>0.05?' style="color:var(--danger)"':'')+'>5xx '+n(s.classes['5xx'])+pct(s.serverErrorRate)+'</b></span>'
     +(s.topErrors.length?'<span>Top errors</span><span>'+s.topErrors.map(e=>esc(String(e.status))+' ×'+n(e.count)).join(', ')+'</span>':'')+'</div>'
-    +'<svg class="spark" viewBox="0 0 '+(w*s.hourly.length)+' 40" preserveAspectRatio="none" role="img" aria-label="Requests per hour">'+bars+'</svg><span class="hint">Per hour, oldest on the left. Updated '+esc(new Date(t.at).toLocaleTimeString())+'.</span></div>'}
+    +'<svg class="spark" viewBox="0 0 '+(w*s.hourly.length)+' 40" preserveAspectRatio="none" role="img" aria-label="Requests per hour">'+bars+'</svg><span class="hint">Per hour, oldest on the left. Updated '+esc(new Date(t.at).toLocaleTimeString())+'.</span>'+trafficDetailsHtml(s.details,n)+'</div>'}
+/** Where the errors come from and who visits: the findings first, since they say what to do. */
+function trafficDetailsHtml(d,n){if(!d)return '';
+  const share=r=>r>=0.995?'100%':r>=0.01?Math.round(r*100)+'%':'<1%';
+  let html=d.findings.map(f=>'<div class="traffic-finding">'+esc(f)+'</div>').join('');
+  if(d.errorPaths.length)html+='<div class="traffic-paths"><b>Paths that failed most</b><table>'+d.errorPaths.slice(0,8).map(p=>'<tr><td class="status s'+String(p.status)[0]+'">'+esc(String(p.status))+'</td><td class="num">'+n(p.count)+'</td><td class="path" title="'+esc(p.path)+'">'+esc(p.path)+'</td></tr>').join('')+'</table></div>';
+  html+='<div class="kv">';
+  if(d.countries.length)html+='<span>Countries</span><span>'+d.countries.map(c=>esc(c.country||'??')+' '+share(c.share)).join(' · ')+'</span>';
+  if(d.origin)html+='<span>App response</span><span>'+n(d.origin.p50)+' ms typical, '+n(d.origin.p95)+' ms for the slowest 5%</span>';
+  if(d.cacheHitRate!==undefined)html+='<span>Cloudflare cache</span><span>'+share(d.cacheHitRate)+' of cacheable requests served from cache</span>';
+  html+='<span>Verified bots</span><span>'+(d.bots.total?n(d.bots.total)+' ('+d.bots.categories.map(b=>esc(b.category)+' '+n(b.count)).join(', ')+')':'None')+'</span>';
+  return html+'</div>'}
 function bytes(v){const u=['B','KB','MB','GB','TB'];let i=0;while(v>=1024&&i<u.length-1){v/=1024;i++}return (v>=10||i===0?Math.round(v):v.toFixed(1))+' '+u[i]}
 async function loadTraffic(id){trafficCache[id]={...(trafficCache[id]||{}),loading:true,error:''};renderDetails(id);
   try{trafficCache[id]={data:await api('/api/projects/'+encodeURIComponent(id)+'/traffic?hours=24'),at:Date.now()}}

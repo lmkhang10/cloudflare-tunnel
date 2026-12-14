@@ -611,9 +611,27 @@ async function statsCommand() {
     console.log(`  2xx ${n(stats.classes['2xx'])} · 3xx ${n(stats.classes['3xx'])} · 4xx ${n(stats.classes['4xx'])}${pct(stats.clientErrorRate)} · 5xx ${n(stats.classes['5xx'])}${pct(stats.serverErrorRate)}`);
     if (stats.topErrors.length) console.log(`  Top errors: ${stats.topErrors.map((item: any) => `${item.status} ×${n(item.count)}`).join(', ')}`);
     console.log(`  Per hour (UTC ${stats.hourly[0]?.hour.slice(11, 16)} → now): ${sparkline(stats.hourly.map((item: any) => item.count))}`);
-    if (stats.classes['5xx'] && stats.topErrors.some((item: any) => [502, 503, 504, 530].includes(item.status))) console.log('  5xx such as 502 or 530 usually mean the app or the tunnel was down. 503 also counts the offline page.');
+    const details = stats.details;
+    if (details) {
+      const share = (rate: number) => rate >= 0.995 ? '100%' : rate >= 0.01 ? `${Math.round(rate * 100)}%` : '<1%';
+      if (details.errorPaths.length) {
+        console.log('\n  Paths that failed most');
+        const width = Math.max(...details.errorPaths.map((item: any) => n(item.count).length));
+        for (const item of details.errorPaths.slice(0, 8)) console.log(`    ${item.status}  ${n(item.count).padStart(width)}  ${shorten(item.path, 70)}`);
+      }
+      console.log('');
+      if (details.countries.length) console.log(`  Countries      ${details.countries.map((item: any) => `${item.country || '??'} ${share(item.share)}`).join(' · ')}`);
+      if (details.origin) console.log(`  App response   ${n(details.origin.p50)} ms typical, ${n(details.origin.p95)} ms for the slowest 5%`);
+      if (details.cacheHitRate !== undefined) console.log(`  Cache          ${share(details.cacheHitRate)} of cacheable requests served by Cloudflare`);
+      else if (details.cache.length) console.log('  Cache          nothing was served from Cloudflare\'s cache');
+      console.log(`  Verified bots  ${details.bots.total ? `${n(details.bots.total)} (${details.bots.categories.map((item: any) => `${item.category} ${n(item.count)}`).join(', ')})` : 'none'}`);
+      for (const finding of details.findings) console.log(`\n  → ${finding}`);
+    }
+    if (stats.classes['5xx'] && stats.topErrors.some((item: any) => [502, 503, 504, 530].includes(item.status)) && !details?.findings.some((finding: string) => finding.includes('530'))) console.log('  5xx such as 502 or 530 usually mean the app or the tunnel was down. 503 also counts the offline page.');
   } finally { service.close(); }
 }
+
+function shorten(text: string, max: number): string { return text.length <= max ? text : `${text.slice(0, max - 1)}…`; }
 
 function sparkline(values: number[]): string {
   const bars = '▁▂▃▄▅▆▇█'; const max = Math.max(...values, 0);

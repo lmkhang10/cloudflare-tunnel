@@ -187,6 +187,42 @@ test('traffic asks GraphQL for one hostname over the window and summarizes it', 
   await denied.dispose();
 });
 
+test('traffic breaks errors down by path and names the path that causes most of them', async () => {
+  const totals = { totals: [{ count: 1000, sum: { edgeResponseBytes: 0, visits: 50 } }],
+    byStatus: [{ count: 700, dimensions: { edgeResponseStatus: 200 } }, { count: 200, dimensions: { edgeResponseStatus: 404 } }, { count: 60, dimensions: { edgeResponseStatus: 530 } }, { count: 40, dimensions: { edgeResponseStatus: 504 } }], byHour: [] };
+  const details = {
+    errorPaths: [{ count: 180, dimensions: { clientRequestPath: '/push-sw.js', edgeResponseStatus: 404 } }, { count: 30, dimensions: { clientRequestPath: '/push-sw.js', edgeResponseStatus: 530 } }, { count: 20, dimensions: { clientRequestPath: '/api', edgeResponseStatus: 504 } }],
+    countries: [{ count: 900, dimensions: { clientCountryName: 'VN' } }, { count: 100, dimensions: { clientCountryName: 'US' } }],
+    cache: [{ count: 30, dimensions: { cacheStatus: 'hit' } }, { count: 90, dimensions: { cacheStatus: 'miss' } }, { count: 880, dimensions: { cacheStatus: 'dynamic' } }],
+    bots: [{ count: 300, dimensions: { verifiedBotCategory: 'Search Engine Crawler' } }],
+    origin: [{ count: 500, quantiles: { originResponseDurationMsP50: 90, originResponseDurationMsP95: 2500 } }],
+  };
+  const cloudflare = fakeCloudflare({ graphql: body => ({ data: { viewer: { zones: [/TunnelTrafficDetails/.test(body.query) ? details : totals] } } }) });
+  const h = await harness({ cloudflare });
+  const stats = await h.edge.traffic(h.project.id, 24);
+  const query = cloudflare.graphqlBodies.find(body => /TunnelTrafficDetails/.test(body.query)).query;
+  assert.match(query, /edgeResponseStatus_geq: 400/); assert.match(query, /verifiedBotCategory_neq: ""/); assert.match(query, /originResponseDurationMs_gt: 0/);
+  const d = stats.details;
+  assert.deepEqual(d.errorPaths[0], { path: '/push-sw.js', status: 404, count: 180, share: 0.6 });
+  assert.deepEqual(d.countries.map(c => [c.country, c.share]), [['VN', 0.9], ['US', 0.1]]);
+  assert.equal(d.cacheHitRate, 0.25, 'dynamic requests are not cacheable, so they do not count');
+  assert.equal(d.bots.total, 300); assert.deepEqual(d.origin, { p50: 90, p95: 2500 });
+  assert.equal(d.findings.length, 5);
+  assert.match(d.findings[0], /^\/push-sw\.js caused 70% of the errors \(404, 530\): something keeps asking for a file/);
+  assert.match(d.findings[1], /^60 requests got 502 or 530/, 'counted from every status, not only the top paths');
+  assert.match(d.findings[2], /^40 requests timed out \(504\)/);
+  assert.match(d.findings[3], /30% of the requests come from verified bots/);
+  assert.match(d.findings[4], /1 in 20 took 2\.5 s/);
+  await h.dispose();
+
+  // The breakdowns are extra: when Cloudflare refuses them, the totals still come back.
+  const partial = fakeCloudflare({ graphql: body => /TunnelTrafficDetails/.test(body.query) ? { data: null, errors: [{ message: 'does not have access to the field' }] } : { data: { viewer: { zones: [totals] } } } });
+  const p = await harness({ cloudflare: partial });
+  const plain = await p.edge.traffic(p.project.id, 24);
+  assert.equal(plain.requests, 1000); assert.equal(plain.details, undefined);
+  await p.dispose();
+});
+
 test('summaries keep the larger total when grouped rows were cut off', () => {
   const summary = summarizeTraffic({ hostname: 'h', since: new Date('2026-01-01T00:00:00Z'), until: new Date('2026-01-01T02:00:00Z'), totals: { requests: 50, visits: 0, bytes: 0 }, byStatus: [{ count: 10, status: 200 }], byHour: [] });
   assert.equal(summary.requests, 50); assert.equal(summary.hourly.length, 2);

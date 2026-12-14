@@ -3,6 +3,15 @@ const API = 'https://api.cloudflare.com/client/v4';
 export interface WorkerRoute { id: string; pattern: string; script?: string; }
 export interface TrafficGroup { count: number; status?: number; hour?: string; }
 export interface TrafficTotals { requests: number; visits: number; bytes: number; }
+/** Breakdowns the Free plan's analytics allow: paths that failed, countries, cache results, verified bots and app response time. */
+export interface TrafficDetails {
+  errorPaths: Array<{ path: string; status: number; count: number }>;
+  countries: Array<{ country: string; count: number }>;
+  cache: Array<{ status: string; count: number }>;
+  bots: Array<{ category: string; count: number }>;
+  /** Time the app took to answer through the tunnel, in milliseconds, over requests that reached it. */
+  origin?: { p50: number; p95: number };
+}
 export interface CacheRule { id: string; description: string; expression: string; action: string; cache?: boolean; enabled: boolean; }
 export interface CacheRuleset { id: string; rules: CacheRule[]; }
 
@@ -129,6 +138,32 @@ export class CloudflareEdgeClient {
       totals: { requests: Number(total?.count ?? 0), visits: Number(total?.sum?.visits ?? 0), bytes: Number(total?.sum?.edgeResponseBytes ?? 0) },
       byStatus: (zone.byStatus ?? []).map((item: any) => ({ count: Number(item.count ?? 0), status: Number(item.dimensions?.edgeResponseStatus ?? 0) })),
       byHour: (zone.byHour ?? []).map((item: any) => ({ count: Number(item.count ?? 0), hour: String(item.dimensions?.datetimeHour ?? '') })),
+    };
+  }
+
+  /** The breakdowns behind the totals. One query, so the numbers come from the same moment. */
+  async trafficDetails(zoneId: string, hostname: string, since: Date, until: Date): Promise<TrafficDetails> {
+    const query = `query TunnelTrafficDetails($zoneTag: string, $host: string, $since: Time, $until: Time) {
+  viewer {
+    zones(filter: { zoneTag: $zoneTag }) {
+      errorPaths: httpRequestsAdaptiveGroups(limit: 10, filter: { clientRequestHTTPHost: $host, datetime_geq: $since, datetime_lt: $until, edgeResponseStatus_geq: 400 }, orderBy: [count_DESC]) { count dimensions { clientRequestPath edgeResponseStatus } }
+      countries: httpRequestsAdaptiveGroups(limit: 6, filter: { clientRequestHTTPHost: $host, datetime_geq: $since, datetime_lt: $until }, orderBy: [count_DESC]) { count dimensions { clientCountryName } }
+      cache: httpRequestsAdaptiveGroups(limit: 12, filter: { clientRequestHTTPHost: $host, datetime_geq: $since, datetime_lt: $until }, orderBy: [count_DESC]) { count dimensions { cacheStatus } }
+      bots: httpRequestsAdaptiveGroups(limit: 6, filter: { clientRequestHTTPHost: $host, datetime_geq: $since, datetime_lt: $until, verifiedBotCategory_neq: "" }, orderBy: [count_DESC]) { count dimensions { verifiedBotCategory } }
+      origin: httpRequestsAdaptiveGroups(limit: 1, filter: { clientRequestHTTPHost: $host, datetime_geq: $since, datetime_lt: $until, originResponseDurationMs_gt: 0 }) { count quantiles { originResponseDurationMsP50 originResponseDurationMsP95 } }
+    }
+  }
+}`;
+    const data = await this.graphql(query, { zoneTag: zoneId, host: hostname, since: since.toISOString(), until: until.toISOString() });
+    const zone = data?.viewer?.zones?.[0] ?? {};
+    const rows = (list: any) => (Array.isArray(list) ? list : []) as any[];
+    const origin = rows(zone.origin)[0];
+    return {
+      errorPaths: rows(zone.errorPaths).map(item => ({ path: String(item.dimensions?.clientRequestPath ?? ''), status: Number(item.dimensions?.edgeResponseStatus ?? 0), count: Number(item.count ?? 0) })),
+      countries: rows(zone.countries).map(item => ({ country: String(item.dimensions?.clientCountryName ?? ''), count: Number(item.count ?? 0) })),
+      cache: rows(zone.cache).map(item => ({ status: String(item.dimensions?.cacheStatus ?? ''), count: Number(item.count ?? 0) })),
+      bots: rows(zone.bots).map(item => ({ category: String(item.dimensions?.verifiedBotCategory ?? ''), count: Number(item.count ?? 0) })),
+      origin: origin && Number(origin.count) ? { p50: Number(origin.quantiles?.originResponseDurationMsP50 ?? 0), p95: Number(origin.quantiles?.originResponseDurationMsP95 ?? 0) } : undefined,
     };
   }
 

@@ -237,8 +237,12 @@ export class EdgeManager {
     const zoneId = await this.zoneFor(client, tunnel);
     // Analytics lag a few minutes behind; a window ending now still includes everything that has arrived.
     const until = this.now(); const since = new Date(until.getTime() - span * 3_600_000);
-    const result = await client.traffic(zoneId, tunnel.hostname, since, until);
-    return summarizeTraffic({ hostname: tunnel.hostname, since, until, ...result });
+    // The breakdowns are extra: if Cloudflare refuses one of their fields, the totals are still worth showing.
+    const [result, details] = await Promise.all([
+      client.traffic(zoneId, tunnel.hostname, since, until),
+      client.trafficDetails(zoneId, tunnel.hostname, since, until).catch(() => undefined),
+    ]);
+    return summarizeTraffic({ hostname: tunnel.hostname, since, until, ...result, details });
   }
 
   private async teardown(client: CloudflareEdgeClient, offline: TunnelOffline): Promise<void> {

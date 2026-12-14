@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { TrafficGroup, TrafficTotals } from '../providers/cloudflare-edge.js';
+import type { TrafficDetails, TrafficGroup, TrafficTotals } from '../providers/cloudflare-edge.js';
 
 /** What Cloudflare answers when the tunnel has no connector (1033 → 530) or cloudflared cannot reach the app (502, 504). */
 export const OFFLINE_STATUSES = [502, 504, 530];
@@ -90,9 +90,59 @@ export interface TrafficSummary {
   topErrors: Array<{ status: number; count: number }>;
   /** One entry per hour of the window, oldest first, zero-filled. */
   hourly: Array<{ hour: string; count: number }>;
+  /** Missing when Cloudflare could not give the breakdowns; the totals above still stand. */
+  details?: TrafficDetailsSummary;
 }
 
-export function summarizeTraffic(input: { hostname: string; since: Date; until: Date; totals: TrafficTotals; byStatus: TrafficGroup[]; byHour: TrafficGroup[] }): TrafficSummary {
+export interface TrafficDetailsSummary {
+  /** The paths that failed most, with their status. */
+  errorPaths: Array<{ path: string; status: number; count: number; share: number }>;
+  countries: Array<{ country: string; count: number; share: number }>;
+  /** Share of cacheable requests served from Cloudflare's cache, 0..1; undefined when nothing was cacheable. */
+  cacheHitRate?: number;
+  cache: Array<{ status: string; count: number }>;
+  bots: { total: number; categories: Array<{ category: string; count: number }> };
+  origin?: { p50: number; p95: number };
+  /** Plain-language findings worth acting on, most important first. */
+  findings: string[];
+}
+
+const CACHE_HITS = new Set(['hit', 'stale', 'updating', 'revalidated']);
+const CACHE_LOOKUPS = new Set([...CACHE_HITS, 'miss', 'expired']);
+
+/**
+ * Turns the raw breakdowns into shares and a few findings. A finding names something specific to do,
+ * such as a path that keeps failing, so the numbers lead somewhere.
+ */
+export function summarizeTrafficDetails(details: TrafficDetails, requests: number, errors: number, byStatus: TrafficGroup[] = []): TrafficDetailsSummary {
+  const statusCount = (...statuses: number[]) => byStatus.filter(group => statuses.includes(group.status ?? 0)).reduce((sum, group) => sum + group.count, 0);
+  const share = (count: number, of: number) => of ? count / of : 0;
+  const errorPaths = details.errorPaths.map(item => ({ ...item, share: share(item.count, errors) }));
+  const countries = details.countries.map(item => ({ ...item, share: share(item.count, requests) }));
+  const lookups = details.cache.filter(item => CACHE_LOOKUPS.has(item.status)).reduce((sum, item) => sum + item.count, 0);
+  const hits = details.cache.filter(item => CACHE_HITS.has(item.status)).reduce((sum, item) => sum + item.count, 0);
+  const bots = { total: details.bots.reduce((sum, item) => sum + item.count, 0), categories: details.bots };
+  const findings: string[] = [];
+  const percent = (rate: number) => `${Math.round(rate * 100)}%`;
+  // One path behind a large part of the errors is almost always one thing to fix.
+  const byPath = new Map<string, number>();
+  for (const item of details.errorPaths) byPath.set(item.path, (byPath.get(item.path) ?? 0) + item.count);
+  const [worstPath, worstCount] = [...byPath.entries()].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
+  if (errors >= 20 && worstCount / errors >= 0.3) {
+    const statuses = details.errorPaths.filter(item => item.path === worstPath).map(item => item.status);
+    const notFound = statuses.includes(404);
+    findings.push(`${worstPath} caused ${percent(worstCount / errors)} of the errors (${statuses.join(', ')})${notFound ? ': something keeps asking for a file the app does not have, such as an old service worker, favicon or script' : ''}.`);
+  }
+  const down = statusCount(502, 530);
+  if (down >= 20) findings.push(`${down.toLocaleString('en-US')} requests got 502 or 530 because the tunnel or app was down. The offline page can answer them instead.`);
+  const timedOut = statusCount(504);
+  if (timedOut >= 20) findings.push(`${timedOut.toLocaleString('en-US')} requests timed out (504): the app took too long to answer, or the tunnel could not reach it.`);
+  if (bots.total && requests && bots.total / requests >= 0.2) findings.push(`${percent(bots.total / requests)} of the requests come from verified bots such as search engines.`);
+  if (details.origin && details.origin.p95 >= 2000) findings.push(`The app is slow for some requests: 1 in 20 took ${(details.origin.p95 / 1000).toFixed(1)} s or more.`);
+  return { errorPaths, countries, cacheHitRate: lookups ? hits / lookups : undefined, cache: details.cache, bots, origin: details.origin, findings };
+}
+
+export function summarizeTraffic(input: { hostname: string; since: Date; until: Date; totals: TrafficTotals; byStatus: TrafficGroup[]; byHour: TrafficGroup[]; details?: TrafficDetails }): TrafficSummary {
   const classes = { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0, other: 0 };
   for (const group of input.byStatus) {
     const status = group.status ?? 0;
@@ -115,6 +165,7 @@ export function summarizeTraffic(input: { hostname: string; since: Date; until: 
     serverErrorRate: requests ? classes['5xx'] / requests : 0, clientErrorRate: requests ? classes['4xx'] / requests : 0,
     topErrors: input.byStatus.filter(group => (group.status ?? 0) >= 400).sort((a, b) => b.count - a.count).slice(0, 5).map(group => ({ status: group.status!, count: group.count })),
     hourly,
+    details: input.details ? summarizeTrafficDetails(input.details, requests, classes['4xx'] + classes['5xx'], input.byStatus) : undefined,
   };
 }
 

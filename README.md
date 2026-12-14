@@ -214,9 +214,28 @@ The token needs the zone permissions **Cache Rules → Edit** and **Zone → Rea
 
 ## Traffic numbers
 
-`cftunnel stats myapp` shows the last 24 hours for a custom domain, as Cloudflare saw it: requests, visits, data served, responses by status class with the error rate, the most common error codes, and requests per hour. `--hours 1` to `24` changes the window, and `--json` prints everything. In the dashboard, open a project's **Details** and choose **Show traffic (24h)**.
+`cftunnel stats myapp` shows the last 24 hours for a custom domain, as Cloudflare saw it:
 
-The numbers come from the [GraphQL Analytics API](https://developers.cloudflare.com/analytics/graphql-api/) (`httpRequestsAdaptiveGroups`, available on the Free plan). The token needs the zone permissions **Zone → Read** and **Analytics → Read**. A rise in 502 or 530 usually means the app or the tunnel was down; 503 also counts views of the offline page.
+- requests, visits and data served, and responses by status class with the error rates;
+- requests per hour;
+- the paths that failed most, with their status code;
+- countries, the app's response time through the tunnel (typical and slowest 5%), how much Cloudflare's cache served, and verified bots such as search engines;
+- findings that say what to look at: one path behind a large part of the errors, requests that hit a stopped tunnel (502/530), timeouts (504), many bots, or a slow app.
+
+`--hours 1` to `24` changes the window, and `--json` prints everything. In the dashboard, open a project's **Details** and choose **Show traffic (24h)**.
+
+```text
+  Paths that failed most
+    404  2,809  /push-sw.js
+    530    354  /push-sw.js
+
+  Countries      VN 100% · SG <1% · US <1%
+  App response   108 ms typical, 218 ms for the slowest 5%
+
+  → /push-sw.js caused 62% of the errors (404, 530): something keeps asking for a file the app does not have, such as an old service worker, favicon or script.
+```
+
+The numbers come from the [GraphQL Analytics API](https://developers.cloudflare.com/analytics/graphql-api/) (`httpRequestsAdaptiveGroups`, available on the Free plan). The token needs the zone permissions **Zone → Read** and **Analytics → Read**. Bot scores and network (ASN) names need a paid plan, so only bots Cloudflare has verified are counted. A rise in 502 or 530 usually means the app or the tunnel was down; 503 also counts views of the offline page.
 
 ## Tunnel health alerts in Telegram
 
@@ -259,7 +278,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
 | `cftunnel offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
 | `cftunnel cache on\|off\|status [PROJECT]` | Stop Cloudflare caching a custom domain while you develop |
-| `cftunnel stats [PROJECT] [--hours N]` | Requests, visits, errors and data for a custom domain over the last 1 to 24 hours |
+| `cftunnel stats [PROJECT] [--hours N] [--json]` | Requests, errors, failing paths, countries, response time and bots for a custom domain over the last 1 to 24 hours |
 | `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |
