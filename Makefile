@@ -93,7 +93,8 @@ publish-check: test ## Test + xem trước package sẽ publish
 
 publish: publish-check ## Publish version hiện tại lên npm (cả tên cũ cloudflare-tunnel-kit)
 	@test -z "$$(git status --porcelain)" || (echo "Working tree chưa sạch, commit trước khi publish." && exit 1)
-	$(NPM) publish --access public
+	@# Chạy lại sau khi tên mới đã gửi (ví dụ tên cũ lỗi OTP) thì bỏ qua tên mới thay vì lỗi 403.
+	@if $(NPM) view "$$(node -p "require('./package.json').name")@$$(node -p "require('./package.json').version")" version >/dev/null 2>&1; then echo "Tên mới đã có version này trên npm, bỏ qua."; else $(NPM) publish --access public; fi
 	$(MAKE) publish-legacy
 
 # Bản cài từ trước khi đổi tên cập nhật theo tên cũ, nên mỗi bản phát hành cũng publish dưới tên đó.
