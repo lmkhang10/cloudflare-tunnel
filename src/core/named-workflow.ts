@@ -2,6 +2,7 @@ import path from 'node:path';
 import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { applyTlsOptions, originRequestYaml, type OriginOptions } from './origin-options.js';
+import { isTcpOrigin } from './tcp-origin.js';
 import { waitForReady } from '../providers/connector-metrics.js';
 import type { Profile } from './types.js';
 import { checkOrigin, type OriginCheckResult } from './origin-check.js';
@@ -22,7 +23,9 @@ type NamedInput = { projectPath: string; displayName?: string; profile: Profile;
 
 /** The application-owned config.yml: one public hostname to the local app, everything else 404. */
 export function namedTunnelConfig(input: { uuid: string; credentialsPath: string; hostname: string; localUrl: string; origin?: OriginOptions }): string {
-  return `tunnel: ${JSON.stringify(input.uuid)}\ncredentials-file: ${JSON.stringify(input.credentialsPath)}\ningress:\n  - hostname: ${JSON.stringify(input.hostname)}\n    service: ${JSON.stringify(input.localUrl)}\n${originRequestYaml(input.origin)}  - service: http_status:404\n`;
+  // HTTP request options mean nothing to a TCP stream, so a TCP origin gets none.
+  const originRequest = isTcpOrigin(input.localUrl) ? '' : originRequestYaml(input.origin);
+  return `tunnel: ${JSON.stringify(input.uuid)}\ncredentials-file: ${JSON.stringify(input.credentialsPath)}\ningress:\n  - hostname: ${JSON.stringify(input.hostname)}\n    service: ${JSON.stringify(input.localUrl)}\n${originRequest}  - service: http_status:404\n`;
 }
 
 const activeConnectorError = { code: 'CONNECTOR_ALREADY_RUNNING', reason: 'A custom-domain connector is already running for this project.', fix: 'Stop or restart the project instead of starting it again.' };
@@ -125,8 +128,10 @@ export class NamedTunnelWorkflow {
       const info = await options.cloudflare.info(uuid);
       await runner.step('cloudflare-health', async () => ({ state: info.ok && info.value.connectorState === 'healthy' ? 'succeeded' : 'warning', value: info.ok ? info.value : info.error, effects: [] }));
     }
-    const publicUrl = `https://${options.hostname}`;
-    if (options.publicCheck) { const publicHealth = await this.publicCheck(publicUrl); await runner.step('public-health', async () => ({ state: publicHealth.reachable ? 'succeeded' : 'warning', value: publicHealth, effects: [] })); }
+    // A TCP hostname is not a web page; visitors reach it with `cftunnel connect`.
+    const webUrl = `https://${options.hostname}`;
+    const publicUrl = isTcpOrigin(this.store.getTunnelForProject(projectId)?.localUrl) ? undefined : webUrl;
+    if (options.publicCheck) { const publicHealth = await this.publicCheck(webUrl); await runner.step('public-health', async () => ({ state: publicHealth.reachable ? 'succeeded' : 'warning', value: publicHealth, effects: [] })); }
     this.store.saveSession({ projectId, processKey: sessionKey, pid: session.pid, state: 'running', executable: this.executable() });
     this.store.completeWorkflow(runId, 'succeeded');
     return { state: 'succeeded', projectId, runId, publicUrl, configPath, sessionKey, tunnelUuid: uuid };
@@ -196,7 +201,7 @@ export class NamedTunnelWorkflow {
     if (!routed.ok) { runner.fail('dns-route', routed.error); return { state: 'failed', projectId, runId: run.id, error: routed.error, configPath: tunnel.configPath }; }
     await runner.step('dns-route', async () => ({ value: routed.value, effects: [`Routed ${input.hostname} to the tunnel.`] }));
     tunnel = this.store.saveTunnel({ ...tunnel, routedHostname: input.hostname });
-    return this.launch({ projectId, runId: run.id, runner, uuid: tunnel.uuid!, configPath: tunnel.configPath!, hostname: input.hostname, publicCheck: true, cloudflare });
+    return this.launch({ projectId, runId: run.id, runner, uuid: tunnel.uuid!, configPath: tunnel.configPath!, hostname: input.hostname, publicCheck: !isTcpOrigin(input.localUrl), cloudflare });
   }
 
   /** Removes the tunnel before cleaning up its DNS record. Local records are left to the caller. */

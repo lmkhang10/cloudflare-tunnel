@@ -91,6 +91,24 @@ cftunnel access token revoke <TOKEN_ID>            # removes it from projects fi
 
 In the dashboard, **Edit** on a custom-domain project sets the allowed emails and ticks service tokens, and **Settings → Accounts → Service tokens** lists and revokes them. Creating and rotating tokens stay in the terminal so their secrets never pass through the local web service. cftunnel only edits Access applications it created (named `cftunnel: <hostname>`); it moves protection when the hostname changes and removes it when the project is deleted.
 
+## SSH, RDP and other TCP services
+
+A custom domain can carry a TCP service instead of a website, without Spectrum (which the Free plan does not include). Create it with an `ssh://`, `rdp://`, `smb://` or `tcp://HOST:PORT` local URL, and protect it with Access so only you can connect:
+
+```bash
+cftunnel create --url ssh://127.0.0.1:22 --name box --hostname ssh.example.com
+cftunnel access protect box --allow-email you@example.com
+```
+
+On the computer you connect from (it needs `cloudflared` and this CLI):
+
+```bash
+cftunnel connect ssh.example.com --port 2222    # then: ssh -p 2222 you@127.0.0.1
+cftunnel connect ssh.example.com --ssh-config   # or add a ProxyCommand entry and run plain `ssh ssh.example.com`
+```
+
+A browser window opens for the Access login. Scripts can use a service token instead by setting `TUNNEL_SERVICE_TOKEN_ID` and `TUNNEL_SERVICE_TOKEN_SECRET`. `cftunnel url PROJECT` prints the connect command for a TCP project.
+
 ## Tunnel health alerts in Telegram
 
 The background service already restarts connectors that crash or lose Cloudflare, but it cannot warn you when the computer itself is asleep or offline. Cloudflare can: its Tunnel Health Alert (free on every Zero Trust plan) reports Healthy, Degraded, Down and Inactive changes for every tunnel in the account, and cftunnel points it at a Telegram bot.
@@ -128,6 +146,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel account ...` | Manage Cloudflare accounts; `account token set` saves the API token Access and alerts need |
 | `cftunnel access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
 | `cftunnel access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
+| `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
 | `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |

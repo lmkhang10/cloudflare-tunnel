@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
 import { domainToASCII } from 'node:url';
 import type { TunnelConfig, ValidationIssue, ValidationResult } from './types.js';
+import { TCP_SCHEMES } from './tcp-origin.js';
 
 function issue(code: string, reason: string, fix: string, field?: string): ValidationIssue { return { code, reason, fix, field }; }
 function safeOrigin(url: URL, input: TunnelConfig): ValidationIssue | undefined {
@@ -21,9 +22,13 @@ export function validateTunnelConfig(input: TunnelConfig): ValidationResult {
   let url: URL | undefined;
   try {
     url = new URL(input.localUrl);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('invalid protocol');
+    const tcp = url.protocol in TCP_SCHEMES;
+    if (!['http:', 'https:'].includes(url.protocol) && !tcp) throw new Error('invalid protocol');
+    if (tcp && input.operation === 'quick') issues.push(issue('INPUT_TCP_NEEDS_DOMAIN', 'Quick Tunnels only carry HTTP.', 'Use a custom domain for tcp://, ssh://, rdp:// or smb:// services.', 'localUrl'));
+    else if (tcp && url.protocol === 'tcp:' && !url.port) issues.push(issue('INPUT_TCP_PORT_REQUIRED', 'A tcp:// origin needs a port.', 'Use a value such as tcp://127.0.0.1:5432.', 'localUrl'));
+    else if (tcp && (url.pathname.replace(/^\/$/, '') || url.search || url.hash)) issues.push(issue('INPUT_INVALID_URL', 'A TCP origin is only a host and a port.', 'Remove the path, such as ssh://127.0.0.1:22.', 'localUrl'));
     const unsafe = safeOrigin(url, input); if (unsafe) issues.push(unsafe);
-  } catch { issues.push(issue('INPUT_INVALID_URL', 'localUrl must be an http or https URL.', 'Use a value such as http://127.0.0.1:8000.', 'localUrl')); }
+  } catch { issues.push(issue('INPUT_INVALID_URL', 'localUrl must be an http or https URL, or for a custom domain tcp://, ssh://, rdp:// or smb://.', 'Use a value such as http://127.0.0.1:8000 or ssh://127.0.0.1:22.', 'localUrl')); }
   if (!['custom', 'laravel'].includes(input.profile)) issues.push(issue('INPUT_INVALID_PROFILE', 'Unknown project profile.', 'Choose custom or laravel.', 'profile'));
   if (input.operation === 'create' && !input.tunnelName) issues.push(issue('INPUT_TUNNEL_NAME_REQUIRED', 'Named tunnels require a tunnel name.', 'Use lowercase letters, numbers, and hyphens.', 'tunnelName'));
   if (input.operation === 'create' && !input.hostname) issues.push(issue('INPUT_HOSTNAME_REQUIRED', 'Named tunnels require a public hostname.', 'Use a hostname from a domain already managed by Cloudflare, such as dev.example.com.', 'hostname'));

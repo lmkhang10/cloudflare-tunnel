@@ -27,6 +27,7 @@ import { runtimeStatus } from '../desktop/runtime.js';
 import { CLOUDFLARED_FEATURES, normalizeAllowedEmails, normalizeOriginOptions, versionAtLeast, type OriginOptions } from '../core/origin-options.js';
 import { metricsAddress, readReady, type ReadyState } from '../providers/connector-metrics.js';
 import { runCommand } from '../providers/command-runner.js';
+import { connectCommand, isTcpOrigin } from '../core/tcp-origin.js';
 
 const PLAN_TTL_MS = 10 * 60_000;
 
@@ -103,7 +104,8 @@ export class TunnelKitService {
       const status = this.starting.has(project.id) ? 'Starting' : !existsSync(project.path) ? 'Needs attention' : observed.state === 'running' ? 'Running' : 'Stopped';
       const dns = observed.state === 'running' ? this.localDns.get(project.id)?.result : undefined;
       const dnsWarning = dns && dns.hostname === tunnel?.hostname ? dns.issue : undefined;
-      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname ? `https://${tunnel.hostname}` : undefined), processState: observed.state, edge: edge?.state, edgeConnections: edge?.connections, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning, protected: Boolean(tunnel?.allowedEmails?.length || tunnel?.access), origin: tunnel?.origin };
+      const tcp = tunnel?.kind === 'named' && isTcpOrigin(tunnel.localUrl);
+      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, transport: tcp ? new URL(tunnel!.localUrl!).protocol.slice(0, -1) : 'http', connect: tcp && tunnel?.hostname ? connectCommand(tunnel.hostname) : undefined, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname && !tcp ? `https://${tunnel.hostname}` : undefined), processState: observed.state, edge: edge?.state, edgeConnections: edge?.connections, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning, protected: Boolean(tunnel?.allowedEmails?.length || tunnel?.access), origin: tunnel?.origin };
     }));
     return rows;
   }
@@ -165,7 +167,11 @@ export class TunnelKitService {
     const accountId = (input.accountId ?? this.getSettings().defaultAccountId) || undefined;
     const account = accountId && this.accounts ? this.store.getAccount(accountId) : undefined;
     const where = account ? ` in Cloudflare account ${account.label}` : accountId ? '' : ' using the system login';
-    const warnings = [`${PUBLIC_WARNING} To require a login, add a Cloudflare Access application for ${input.hostname} (Zero Trust → Access → Applications).`, ...originWarnings(input.origin)];
+    const tcp = isTcpOrigin(input.localUrl);
+    const warnings = tcp
+      ? [`Anyone with cloudflared can connect to ${input.hostname} unless it is protected. Run \`cftunnel access protect --allow-email LIST\` after setup. Visitors connect with \`${connectCommand(input.hostname)}\`.`]
+      : [`${PUBLIC_WARNING} To require a login, run \`cftunnel access protect --allow-email LIST\` after setup.`, ...originWarnings(input.origin)];
+    if (tcp && input.origin && Object.keys(input.origin).some(key => key !== 'allowPrivateNetwork')) warnings.push('Host header and TLS options apply to HTTP only, so they are ignored for this TCP service.');
     if (input.hostname.split('.').length > 3) warnings.push(`${input.hostname} is more than one level below its domain. Cloudflare's free Universal SSL certificate only covers one level (like app.example.com), so browsers may show a certificate error unless the zone has an advanced certificate.`);
     return this.savePlan('named', { ...input, accountId }, [`Create or reuse tunnel ${input.tunnelName}${where}.`, `Create DNS route ${input.hostname}.`, `Start a connector to ${input.localUrl}.`, ...originEffects(input.origin)], ['cloudflare-resources', 'start-connector'], warnings);
   }

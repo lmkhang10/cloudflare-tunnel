@@ -15,6 +15,9 @@ import { installRuntime, launchTray, runtimeStatus, ELECTRON_VERSION } from '../
 import { appBundleBinary, bundleIsCurrent, installAppBundle } from '../desktop/bundle.js';
 import { createAutostartBackend } from '../providers/autostart/index.js';
 import { withSystemResolver } from '../providers/executables.js';
+import { spawn } from 'node:child_process';
+import { createServer as netServer } from 'node:net';
+import { accessTcpArgs, clientHint, sshConfigSnippet } from '../core/tcp-origin.js';
 
 const args = process.argv.slice(2); const command = args[0] ?? 'launch';
 // Foreground commands spawn cloudflared too; give it the system resolver like the daemon does.
@@ -77,6 +80,9 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel alerts telegram [--chat ID] | status | off [--account ID]
                               Cloudflare sends tunnel health changes (Healthy, Degraded, Down, Inactive) to Telegram,
                               even when this computer is off. The bot token goes to Cloudflare and is never saved here.
+  cftunnel connect HOSTNAME [--port PORT]
+                              Reach a TCP custom domain (create one with --url ssh://127.0.0.1:22, tcp://127.0.0.1:5432,
+                              rdp://...) on a local port through Cloudflare. --ssh-config prints an ~/.ssh/config entry instead.
   cftunnel diag [PROJECT]     Collect a cloudflared diagnostics zip from the running connector
   cftunnel cleanup [PROJECT]  Remove stale Cloudflare connections of a custom-domain tunnel
 
@@ -88,7 +94,7 @@ Origin options (quick, create, edit):
   --allow-email LIST          Quick Tunnels only: only these emails (or *@domain) can open the URL, via a one-time PIN.
                               Needs cloudflared 2026.9.2+. Pass "" with edit to remove it.
 
-Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts settings update dns
+Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts connect update dns
 Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project PROJECT --port PORT --dry-run --yes --json --no-open --browser --foreground
 UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
@@ -156,6 +162,7 @@ async function urlCommand() {
     const id = (await projectRef(service, { required: true }))!;
     if (flag('--qr')) { const qr = await service.publicUrlQr(id); if (flag('--json')) return print({ url: qr.url }); console.log(qr.text); return console.log(`\n${qr.url}`); }
     const project = (await service.listProjects()).find((item: any) => item.id === id);
+    if (project?.connect) { if (flag('--json')) return print({ hostname: project.hostname, connect: project.connect }); return console.log(project.connect); }
     if (!project?.publicUrl) { process.exitCode = 1; return console.error('This project is not running, so it has no public URL. Start it with `cftunnel start`.'); }
     if (flag('--json')) return print({ url: project.publicUrl });
     console.log(project.publicUrl);
@@ -509,6 +516,39 @@ async function alertsCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
+/** Opens a local port to a TCP custom domain (SSH, RDP, databases) through Cloudflare, with `cloudflared access tcp`. */
+async function connectHostCommand() {
+  const [hostname] = positionals(1);
+  if (!hostname) throw new Error('Usage: cftunnel connect HOSTNAME [--port PORT] | cftunnel connect HOSTNAME --ssh-config');
+  const service = localService();
+  let executable: string; let scheme = 'tcp:';
+  try {
+    executable = service.executable();
+    const project = (await service.listProjects()).find((item: any) => item.hostname === hostname.toLowerCase());
+    if (project?.transport) scheme = `${project.transport}:`;
+  } finally { service.close(); }
+  if (flag('--ssh-config')) { process.stdout.write(`# Add to ~/.ssh/config, then run: ssh USER@${hostname}\n${sshConfigSnippet(hostname, executable)}`); return; }
+  const port = value('--port') ? Number(value('--port')) : await freePort();
+  const argv = accessTcpArgs(hostname, port);
+  console.error(`Listening on 127.0.0.1:${port} → ${argv[3]}. ${clientHint(scheme, port)}.`);
+  console.error('If the hostname is protected by Cloudflare Access, a browser opens to sign in (or set TUNNEL_SERVICE_TOKEN_ID and TUNNEL_SERVICE_TOKEN_SECRET). Press Ctrl+C to stop.');
+  const child = spawn(executable, argv, { stdio: ['ignore', 'inherit', 'inherit'] });
+  const stop = () => child.kill('SIGINT');
+  process.once('SIGINT', stop); process.once('SIGTERM', stop);
+  await new Promise<void>(resolve => {
+    child.once('error', error => { console.error(`Could not run cloudflared (${error.message}). Install it, for example with \`brew install cloudflared\`.`); process.exitCode = 1; resolve(); });
+    child.once('exit', code => { if (code && code !== 130) process.exitCode = code; resolve(); });
+  });
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = netServer(); server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => { const { port } = server.address() as { port: number }; server.close(() => resolve(port)); });
+  });
+}
+
 async function settings(sub = 'get') {
   const service = localService();
   try {
@@ -574,6 +614,7 @@ async function main() {
   if (command === 'settings') return settings(args[1]);
   if (command === 'access') return accessCommand(args[1]);
   if (command === 'alerts') return alertsCommand(args[1]);
+  if (command === 'connect') return connectHostCommand();
   if (command === 'update') return update();
   if (command === 'dns') return dnsCommand(args[1]);
   if (command === 'list' || command === 'ls') return listCommand();

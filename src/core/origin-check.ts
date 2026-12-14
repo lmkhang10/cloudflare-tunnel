@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { isTcpOrigin, originPort } from './tcp-origin.js';
 
 export interface OriginIssue { code: string; reason: string; fix: string; }
 export type OriginCheckResult =
@@ -10,7 +11,7 @@ function issue(code: string, reason: string, fix: string): OriginIssue { return 
 /** Whether something accepts TCP connections at the URL's host and port. */
 export function canConnect(url: string, timeoutMs: number): Promise<boolean> {
   const target = new URL(url);
-  const port = Number(target.port || (target.protocol === 'https:' ? 443 : 80));
+  const port = originPort(url) ?? 80;
   return new Promise(resolve => {
     const socket = net.connect({ host: target.hostname.replace(/^\[|\]$/g, ''), port });
     const done = (ok: boolean) => { socket.destroy(); resolve(ok); };
@@ -27,6 +28,8 @@ export async function checkOrigin(localUrl: string, options: { timeoutMs?: numbe
   const connectImpl = options.connectImpl ?? canConnect;
   // Off for the public hostname: the Cloudflare edge always accepts TCP, so the probe would hide a dead tunnel.
   const tcpFallback = options.tcpFallback ?? true;
+  // SSH, RDP and other TCP services have no HTTP to ask; an accepted connection is all there is to check.
+  if (isTcpOrigin(localUrl)) return await connectImpl(localUrl, timeoutMs) ? { reachable: true } : { reachable: false, error: issue('ORIGIN_CONNECTION_REFUSED', 'Nothing accepts connections at the local address.', 'Start the service (for example sshd) and check the host and port.') };
   let current = localUrl;
   try {
     for (let redirects = 0; redirects <= maxRedirects; redirects += 1) {
