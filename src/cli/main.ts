@@ -80,6 +80,9 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel alerts telegram [--chat ID] | status | off [--account ID]
                               Cloudflare sends tunnel health changes (Healthy, Degraded, Down, Inactive) to Telegram,
                               even when this computer is off. The bot token goes to Cloudflare and is never saved here.
+  cftunnel network list|add|remove [PROJECT] [CIDR] [--vnet NAME] [--allow-public]
+                              Send a private network (such as 192.168.1.0/24) through a custom-domain tunnel, so devices
+                              signed in to WARP for this Zero Trust organization can reach it. remove takes a CIDR or route id.
   cftunnel connect HOSTNAME [--port PORT]
                               Reach a TCP custom domain (create one with --url ssh://127.0.0.1:22, tcp://127.0.0.1:5432,
                               rdp://...) on a local port through Cloudflare. --ssh-config prints an ~/.ssh/config entry instead.
@@ -94,7 +97,7 @@ Origin options (quick, create, edit):
   --allow-email LIST          Quick Tunnels only: only these emails (or *@domain) can open the URL, via a one-time PIN.
                               Needs cloudflared 2026.9.2+. Pass "" with edit to remove it.
 
-Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts connect update dns
+Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts connect network settings update dns
 Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project PROJECT --port PORT --dry-run --yes --json --no-open --browser --foreground
 UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
@@ -121,7 +124,7 @@ function originFlags(current: Record<string, unknown> = {}): Record<string, unkn
   return touched ? next : undefined;
 }
 function allowedEmailsFlag(): string | undefined { return args.includes('--allow-email') ? value('--allow-email') ?? '' : args.includes('--allow-emails') ? value('--allow-emails') ?? '' : undefined; }
-const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat']);
+const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet']);
 /** The project named by --project or the first positional argument, else the project saved for this folder. */
 async function projectRef(service: any, options: { required?: boolean } = {}): Promise<string | undefined> {
   let reference = value('--project');
@@ -516,6 +519,37 @@ async function alertsCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
+async function networkCommand(sub = 'list') {
+  if (!['list', 'add', 'remove'].includes(sub)) throw new Error(`Unknown network command "${sub}". Use list, add, or remove.`);
+  const rest = positionals(2);
+  // The CIDR is the last positional; the project is optional and defaults to the current folder.
+  const target = sub === 'list' ? undefined : rest.at(-1);
+  const reference = sub === 'list' ? rest[0] : rest.length > 1 ? rest[0] : undefined;
+  if (sub !== 'list' && !target) throw new Error(`Usage: cftunnel network ${sub} [PROJECT] ${sub === 'add' ? 'CIDR [--vnet NAME] [--allow-public]' : 'CIDR|ROUTE_ID'}`);
+  const service = localService();
+  try {
+    const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
+    if (sub === 'list') {
+      const { routes } = await service.listNetworkRoutes(projectId);
+      if (flag('--json')) return print(routes);
+      if (!routes.length) return console.log('No network routes. Add one with `cftunnel network add CIDR`.');
+      console.log(`${pad('NETWORK', 22)} ${pad('ROUTE ID', 37)} VIRTUAL NETWORK`);
+      for (const route of routes) console.log(`${pad(route.network, 22)} ${pad(route.id, 37)} ${route.vnetId ?? '-'}`);
+      return;
+    }
+    if (sub === 'add') {
+      const result = await service.addNetworkRoute(projectId, target!, { vnet: value('--vnet'), allowPublic: flag('--allow-public') });
+      if (flag('--json')) return print(result);
+      console.log(`${result.network} now goes through this tunnel.`);
+      for (const warning of result.warnings) console.log(`! ${warning}`);
+      console.log('On each client: install the Cloudflare One (WARP) app, sign in to your Zero Trust team, then reach the IPs directly.');
+      return;
+    }
+    if (!await confirm(`Remove route ${target}? WARP clients stop reaching that network through this computer.`)) return console.log('Cancelled.');
+    return print(await service.removeNetworkRoute(projectId, target!));
+  } finally { service.close(); }
+}
+
 /** Opens a local port to a TCP custom domain (SSH, RDP, databases) through Cloudflare, with `cloudflared access tcp`. */
 async function connectHostCommand() {
   const [hostname] = positionals(1);
@@ -615,6 +649,7 @@ async function main() {
   if (command === 'access') return accessCommand(args[1]);
   if (command === 'alerts') return alertsCommand(args[1]);
   if (command === 'connect') return connectHostCommand();
+  if (command === 'network') return networkCommand(args[1]);
   if (command === 'update') return update();
   if (command === 'dns') return dnsCommand(args[1]);
   if (command === 'list' || command === 'ls') return listCommand();

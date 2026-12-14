@@ -28,6 +28,7 @@ import { CLOUDFLARED_FEATURES, normalizeAllowedEmails, normalizeOriginOptions, v
 import { metricsAddress, readReady, type ReadyState } from '../providers/connector-metrics.js';
 import { runCommand } from '../providers/command-runner.js';
 import { connectCommand, isTcpOrigin } from '../core/tcp-origin.js';
+import { normalizeRouteCidr, warpExcludeOverlaps, type NetworkRoute } from '../core/private-network.js';
 
 const PLAN_TTL_MS = 10 * 60_000;
 
@@ -381,6 +382,7 @@ export class TunnelKitService {
     const tunnel = this.store.getTunnelForProject(projectId);
     const warnings: string[] = []; let cloudflare: any;
     if (tunnel?.access && this.access) { const kept = await this.access.removeForProject(projectId); if (kept) warnings.push(kept); }
+    if (tunnel?.kind === 'named' && tunnel.uuid) { const kept = await this.removeNetworkRoutes(projectId); if (kept) warnings.push(kept); }
     if (tunnel?.kind === 'named' && tunnel.uuid) {
       cloudflare = await this.track('named', () => this.namedWorkflow.removeResources(projectId));
       if (cloudflare.dns && ['failed', 'skipped'].includes(cloudflare.dns.state)) warnings.push(cloudflare.dns.detail);
@@ -419,6 +421,65 @@ export class TunnelKitService {
     const zip = readdirSync(dir).find(name => name.endsWith('.zip'));
     if (!zip) throw new Error(`cloudflared did not write a diagnostics file${result.stderr ? `: ${result.stderr.trim().split('\n').at(-1)}` : '.'}`);
     return { file: path.join(dir, zip), output: (result.stdout + result.stderr).trim().split('\n').slice(-5).join('\n') };
+  }
+
+  /** Private network routes of a custom-domain project, read from Cloudflare. */
+  async listNetworkRoutes(projectId: string): Promise<{ routes: NetworkRoute[] }> {
+    const { tunnel, adapter } = this.routeContext(projectId);
+    return { routes: routeValue(await adapter.listRoutes!(tunnel.uuid)) };
+  }
+
+  /**
+   * Sends a private CIDR through the project's tunnel. WARP clients enrolled in the account's Zero Trust
+   * organization can then reach it, through this computer, while the connector runs.
+   */
+  async addNetworkRoute(projectId: string, cidr: string, options: { vnet?: string; allowPublic?: boolean } = {}): Promise<any> {
+    const { tunnel, adapter } = this.routeContext(projectId);
+    const network = normalizeRouteCidr(cidr, { allowPublic: options.allowPublic });
+    if (options.vnet !== undefined && !/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,99}$/.test(options.vnet)) throw new Error('--vnet must be a virtual network name or id.');
+    routeValue(await adapter.addRoute!(network, tunnel.uuid, { vnet: options.vnet, comment: `cftunnel: ${this.store.getProject(projectId).displayName}`.slice(0, 100) }));
+    this.record(projectId, 'service', 'Added network route', `${network} now goes through this tunnel for WARP clients.`);
+    const excluded = warpExcludeOverlaps(network);
+    const warnings = [
+      'Every device enrolled in this Zero Trust organization can reach this network through this computer. Limit it with a Gateway network policy if that is too wide.',
+      ...(excluded.length ? [`WARP leaves ${excluded.join(', ')} out of the tunnel by default. Remove the range from Split Tunnels in the device profile (Zero Trust → Settings → WARP Client), or switch Split Tunnels to Include mode with ${network}.`] : []),
+      ...(this.runningProjectIds().includes(projectId) ? [] : ['The connector is not running, so the route works only after `cftunnel start`.']),
+    ];
+    return { network, vnet: options.vnet, warnings };
+  }
+
+  /** Removes a route by CIDR or route id. */
+  async removeNetworkRoute(projectId: string, target: string): Promise<any> {
+    const { adapter } = this.routeContext(projectId);
+    const { routes } = await this.listNetworkRoutes(projectId);
+    let normalized: string | undefined; try { normalized = normalizeRouteCidr(target, { allowPublic: true }); } catch { normalized = undefined; }
+    const matches = routes.filter(route => route.id === target || route.network === target || route.network === normalized);
+    if (!matches.length) throw new Error(`This project has no route ${target}. See \`cftunnel network list\`.`);
+    if (matches.length > 1) throw new Error(`${target} is routed in several virtual networks. Remove it by route id instead.`);
+    routeValue(await adapter.deleteRoute!(matches[0].id));
+    this.record(projectId, 'service', 'Removed network route', `${matches[0].network} no longer goes through this tunnel.`);
+    return { removed: matches[0] };
+  }
+
+  /** Deletes every route of the project's tunnel; returns a warning when some are kept. */
+  private async removeNetworkRoutes(projectId: string): Promise<string | undefined> {
+    try {
+      const { routes } = await this.listNetworkRoutes(projectId);
+      const { adapter } = this.routeContext(projectId);
+      const failed: string[] = [];
+      for (const route of routes) { const result = await adapter.deleteRoute!(route.id); if (!result.ok) failed.push(route.network); }
+      return failed.length ? `Could not delete the network routes ${failed.join(', ')}. Remove them in Zero Trust → Networks → Routes.` : undefined;
+    } catch (error) {
+      return /not available/.test(String(error)) ? undefined : `Could not check the tunnel's network routes (${error instanceof Error ? error.message : String(error)}). Check Zero Trust → Networks → Routes.`;
+    }
+  }
+
+  private routeContext(projectId: string): { tunnel: { uuid: string; accountId?: string }; adapter: any } {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (tunnel?.kind !== 'named' || !tunnel.uuid) throw new Error('Network routes need a custom-domain project whose tunnel has been created. Quick Tunnels cannot carry them.');
+    const adapter = this.namedWorkflow.adapterFor?.(tunnel.accountId);
+    if (!adapter?.listRoutes || !adapter.addRoute || !adapter.deleteRoute) throw new Error('Network routes are not available.');
+    return { tunnel: { uuid: tunnel.uuid, accountId: tunnel.accountId }, adapter };
   }
 
   /** Removes connections Cloudflare still lists for this tunnel (for example after a crash). A running connector reconnects by itself. */
@@ -591,4 +652,10 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
   const feed = new ActivityFeed(200, event => store.addEvent({ projectId: event.projectId, severity: /failed|gave-up|unhealthy/.test(event.type) ? 'warning' : 'info', type: event.type, title: event.title, message: event.message }));
   service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, access, alerts, feed, logFileFor, diagnosticsDir: path.join(paths.logsDir, 'diagnostics'), autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache(), zoneFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }).zoneName() });
   return service;
+}
+
+function routeValue<T>(result: { ok: true; value: T } | { ok: false; error: any }): T {
+  if (result.ok) return result.value;
+  const error = result.error ?? {};
+  throw Object.assign(new Error(error.summary ?? error.reason ?? error.title ?? 'cloudflared could not change the network routes.'), { code: error.code, detail: error.stderr });
 }

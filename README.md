@@ -109,6 +109,23 @@ cftunnel connect ssh.example.com --ssh-config   # or add a ProxyCommand entry an
 
 A browser window opens for the Access login. Scripts can use a service token instead by setting `TUNNEL_SERVICE_TOKEN_ID` and `TUNNEL_SERVICE_TOKEN_SECRET`. `cftunnel url PROJECT` prints the connect command for a TCP project.
 
+## Reach a whole private network with WARP
+
+A custom-domain tunnel can also carry a private network, so your laptop or phone reaches home or office IPs (a NAS, a router, a database) as if it were on the LAN. Devices sign in with the Cloudflare One (WARP) client to the account's Zero Trust organization, which is free for up to 50 users.
+
+```bash
+cftunnel network add myproject 192.168.1.0/24     # --vnet NAME if the same range exists in several places
+cftunnel network list myproject
+cftunnel network remove myproject 192.168.1.0/24
+```
+
+Only private ranges are accepted unless you pass `--allow-public`; loopback and link-local ranges are refused. Two things to set in the Zero Trust dashboard:
+
+- WARP leaves 10/8, 172.16/12, 192.168/16 and 100.64/10 out of the tunnel by default. Remove your range from **Split Tunnels** in the device profile, or switch it to Include mode with only your range.
+- Every enrolled device can reach the route. Add a Gateway network policy if only some people should.
+
+Deleting the project also deletes its routes.
+
 ## Tunnel health alerts in Telegram
 
 The background service already restarts connectors that crash or lose Cloudflare, but it cannot warn you when the computer itself is asleep or offline. Cloudflare can: its Tunnel Health Alert (free on every Zero Trust plan) reports Healthy, Degraded, Down and Inactive changes for every tunnel in the account, and cftunnel points it at a Telegram bot.
@@ -146,6 +163,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel account ...` | Manage Cloudflare accounts; `account token set` saves the API token Access and alerts need |
 | `cftunnel access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
 | `cftunnel access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
+| `cftunnel network list\|add\|remove [PROJECT] [CIDR]` | Send a private network through a custom-domain tunnel for WARP clients |
 | `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
 | `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |

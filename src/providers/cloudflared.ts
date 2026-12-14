@@ -3,6 +3,7 @@ import { tunnelError } from '../core/errors.js';
 import type { TunnelError } from '../core/types.js';
 import { runCommand } from './command-runner.js';
 import { readCredentialsTunnelId } from './origin-cert.js';
+import { parseRoutes, type NetworkRoute } from '../core/private-network.js';
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: TunnelError };
 export interface TunnelObservation { uuid: string; name: string; createdAt?: string; connections: number; }
@@ -108,6 +109,25 @@ export class CloudflaredAdapter {
   async cleanup(tunnel: string): Promise<Result<{ cleaned: true }>> {
     const result = await this.tunnel(['cleanup', tunnel]);
     return result.exitCode === 0 ? { ok: true, value: { cleaned: true } } : this.failure(result);
+  }
+
+  /** Sends a private CIDR through the tunnel for WARP clients. `vnet` is a virtual network name or id. */
+  async addRoute(cidr: string, tunnel: string, options: { vnet?: string; comment?: string } = {}): Promise<Result<{ network: string }>> {
+    const result = await this.tunnel(['route', 'ip', 'add', ...(options.vnet ? ['--vnet', options.vnet] : []), cidr, tunnel, ...(options.comment ? [options.comment] : [])]);
+    return result.exitCode === 0 ? { ok: true, value: { network: cidr } } : this.failure(result);
+  }
+
+  async listRoutes(tunnelId: string): Promise<Result<NetworkRoute[]>> {
+    const result = await this.tunnel(['route', 'ip', 'show', '--filter-tunnel-id', tunnelId, '--output', 'json']);
+    if (result.exitCode !== 0) return this.failure(result);
+    try { return { ok: true, value: parseRoutes(result.stdout).filter(route => !route.tunnelId || route.tunnelId === tunnelId) }; }
+    catch { return { ok: false, error: tunnelError('CLOUDFLARED_OUTPUT_UNRECOGNIZED', { stderr: result.stdout }) }; }
+  }
+
+  /** Deletes a route by its id, which is unambiguous across virtual networks. */
+  async deleteRoute(routeId: string): Promise<Result<{ deleted: true }>> {
+    const result = await this.tunnel(['route', 'ip', 'delete', routeId]);
+    return result.exitCode === 0 ? { ok: true, value: { deleted: true } } : this.failure(result);
   }
 
   async info(tunnel: string): Promise<Result<{ connectorState: 'healthy' | 'degraded' | 'disconnected' | 'unknown' }>> {

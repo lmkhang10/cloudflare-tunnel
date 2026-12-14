@@ -17,6 +17,7 @@ export interface CloudflarePort {
   version(): Promise<any>; listTunnels(): Promise<any>; createTunnel(name: string, options?: { credentialsFile?: string }): Promise<any>;
   validateIngress(configPath: string): Promise<any>; routeDns(tunnel: string, hostname: string, options?: { overwrite?: boolean }): Promise<any>; info(tunnel: string): Promise<any>;
   deleteTunnel?(tunnel: string): Promise<any>; cleanup?(tunnel: string): Promise<any>;
+  addRoute?(cidr: string, tunnel: string, options?: { vnet?: string; comment?: string }): Promise<any>; listRoutes?(tunnelId: string): Promise<any>; deleteRoute?(routeId: string): Promise<any>;
 }
 
 type NamedInput = { projectPath: string; displayName?: string; profile: Profile; localUrl: string; tunnelName: string; hostname: string; accountId?: string; origin?: OriginOptions; replaceDns?: boolean; replaceTunnel?: boolean };
