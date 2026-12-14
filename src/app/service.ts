@@ -29,6 +29,9 @@ import { metricsAddress, readReady, type ReadyState } from '../providers/connect
 import { runCommand } from '../providers/command-runner.js';
 import { connectCommand, isTcpOrigin } from '../core/tcp-origin.js';
 import { normalizeRouteCidr, warpExcludeOverlaps, type NetworkRoute } from '../core/private-network.js';
+import { deepChecks, type DoctorCheck } from './doctor.js';
+import { checkOrigin } from '../core/origin-check.js';
+import type { DnsRecordCheck } from '../providers/cloudflare-dns.js';
 
 const PLAN_TTL_MS = 10 * 60_000;
 
@@ -49,11 +52,12 @@ export class TunnelKitService {
   private readonly starting = new Set<string>();
   private readonly localDns = new Map<string, { result?: LocalDnsResult }>();
   private readonly dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; private readonly dnsFlush?: () => Promise<DnsFlushResult>;
+  private readonly dnsRecord?: (accountId: string | undefined, hostname: string, tunnelId: string) => Promise<DnsRecordCheck>; private readonly originProbe?: (url: string) => Promise<any>;
   private readonly zoneFor?: (accountId?: string) => Promise<string | undefined>; private readonly zones = new Map<string, string>();
   /** Where each project's connector log is kept on disk, if anywhere. */
   readonly logFileFor?: (projectId: string) => string;
   private readonly diagnosticsDir?: string;
-  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; access?: AccessManager; alerts?: AlertsManager; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult>; zoneFor?: (accountId?: string) => Promise<string | undefined>; logFileFor?: (projectId: string) => string; diagnosticsDir?: string }) {
+  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; access?: AccessManager; alerts?: AlertsManager; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult>; zoneFor?: (accountId?: string) => Promise<string | undefined>; dnsRecord?: (accountId: string | undefined, hostname: string, tunnelId: string) => Promise<DnsRecordCheck>; originProbe?: (url: string) => Promise<any>; logFileFor?: (projectId: string) => string; diagnosticsDir?: string }) {
     Object.assign(this, options); this.database = options.database;
   }
   private readonly database?: Database.Database;
@@ -582,9 +586,34 @@ export class TunnelKitService {
 
   listEvents(after = 0): any { return this.feed.list(after); }
 
-  async doctor(): Promise<any> {
+  /**
+   * Local checks by default (fast, run on every dashboard load). `deep` also asks Cloudflare about each account
+   * and custom-domain project; `projectId` limits that to one project. Read only either way.
+   */
+  async doctor(options: { deep?: boolean; projectId?: string } = {}): Promise<{ ok: boolean; checks: DoctorCheck[]; deep: boolean }> {
+    const base = await this.localDoctor();
+    if (!options.deep) return { ...base, deep: false };
+    const projectId = options.projectId ? this.resolveProjectId(options.projectId) : undefined;
+    const accounts = this.accounts;
+    const deep = await deepChecks({
+      store: this.store,
+      listTunnels: accountId => this.namedWorkflow.adapterFor(accountId).listTunnels(),
+      listRoutes: async (accountId, tunnelId) => { const adapter = this.namedWorkflow.adapterFor?.(accountId); return adapter?.listRoutes ? adapter.listRoutes(tunnelId) : undefined; },
+      dnsRecord: (accountId, hostname, tunnelId) => this.dnsRecord ? this.dnsRecord(accountId, hostname, tunnelId) : Promise.resolve({ state: 'unknown', detail: 'DNS checks are not available.' }),
+      originCheck: url => (this.originProbe ?? checkOrigin)(url),
+      isRunning: id => this.runningProjectIds().includes(id),
+      tokenSource: accountId => accounts?.accessTokenSource(accountId),
+      accessToken: accountId => accounts?.accessToken(accountId),
+      access: this.access ? { checkToken: (a, t) => this.access!.checkToken(a, t), remoteCheck: id => this.access!.remoteCheck(id), listClients: a => this.access!.listClients(a) } : undefined,
+      alerts: this.alerts ? { checkToken: (a, t) => this.alerts!.checkToken(a, t), status: (a, o) => this.alerts!.status(a, o) } : undefined,
+    }, { projectId });
+    const checks = [...(projectId ? [] : base.checks), ...deep];
+    return { ok: !checks.some(check => check.state === 'failed'), checks, deep: true };
+  }
+
+  private async localDoctor(): Promise<{ ok: boolean; checks: DoctorCheck[] }> {
     const version = await this.cloudflare.version();
-    const checks: any[] = [{ name: 'Node.js', state: 'passed', detail: process.version }, { name: 'cloudflared', state: version.ok ? 'passed' : 'failed', detail: version.ok ? version.value.version : version.error.summary }];
+    const checks: DoctorCheck[] = [{ name: 'Node.js', state: 'passed', detail: process.version }, { name: 'cloudflared', state: version.ok ? 'passed' : 'failed', detail: version.ok ? version.value.version : version.error.summary }];
     if (this.accounts) { const count = this.store.listAccounts().length; checks.push({ name: 'Cloudflare accounts', state: count ? 'passed' : 'warning', detail: count ? `${count} connected` : 'None connected yet. Custom domains need one; Quick Tunnels do not.' }); }
     if (version.ok) {
       const current = version.value.version; const minimum = CLOUDFLARED_FEATURES.allowedMail;
@@ -650,7 +679,7 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
     cloudflared: async () => { const found = findExecutable(executable()); const result = await adapter().version(); return { version: result.ok ? result.value.version : undefined, path: found }; },
   }) : undefined;
   const feed = new ActivityFeed(200, event => store.addEvent({ projectId: event.projectId, severity: /failed|gave-up|unhealthy/.test(event.type) ? 'warning' : 'info', type: event.type, title: event.title, message: event.message }));
-  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, access, alerts, feed, logFileFor, diagnosticsDir: path.join(paths.logsDir, 'diagnostics'), autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache(), zoneFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }).zoneName() });
+  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, access, alerts, feed, logFileFor, diagnosticsDir: path.join(paths.logsDir, 'diagnostics'), autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache(), dnsRecord: (accountId, hostname, tunnelId) => new CloudflareDnsClient({ certPath: certFor(accountId) }).checkTunnelRecord(hostname, tunnelId), zoneFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }).zoneName() });
   return service;
 }
 

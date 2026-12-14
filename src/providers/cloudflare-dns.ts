@@ -1,6 +1,8 @@
 import { readOriginCertApiToken } from './origin-cert.js';
 
 export interface DnsCleanupResult { state: 'deleted' | 'not-found' | 'skipped' | 'failed'; detail: string; }
+/** What the hostname's DNS record says about the tunnel. Read only. */
+export interface DnsRecordCheck { state: 'ok' | 'missing' | 'other' | 'unproxied' | 'unknown'; content?: string; detail?: string; }
 export interface DnsCleanupPort { deleteTunnelRecord(hostname: string, tunnelUuid: string): Promise<DnsCleanupResult>; }
 
 const API = 'https://api.cloudflare.com/client/v4';
@@ -34,6 +36,27 @@ export class CloudflareDnsClient implements DnsCleanupPort {
       }
     } catch (error) { lastError = error instanceof Error ? error.message : String(error); }
     return lastError ? { state: 'failed', detail: `Could not check the DNS record for ${hostname}: ${lastError}` } : { state: 'not-found', detail: `No DNS record for ${hostname} was found.` };
+  }
+
+  /** Finds the hostname's record and says whether it is a proxied CNAME to this tunnel. */
+  async checkTunnelRecord(hostname: string, tunnelUuid: string): Promise<DnsRecordCheck> {
+    const cert = this.certPath ? readOriginCertApiToken(this.certPath) : {};
+    if (!cert.apiToken) return { state: 'unknown', detail: 'The Cloudflare certificate has no API token to read DNS with.' };
+    const target = `${tunnelUuid.toLowerCase()}.cfargotunnel.com`;
+    let lastError = '';
+    try {
+      for (const zoneId of await this.zoneCandidates(cert.apiToken, hostname, cert.zoneId)) {
+        const listed = await this.request(cert.apiToken, 'GET', `/zones/${zoneId}/dns_records?name=${encodeURIComponent(hostname)}`);
+        if (!listed.ok) { lastError = listed.error; continue; }
+        const records = (listed.result as any[]).filter(item => String(item?.name).toLowerCase() === hostname);
+        if (!records.length) continue;
+        const record = records.find(item => item.type === 'CNAME') ?? records[0];
+        const content = `${record.type} ${record.content}`;
+        if (record.type !== 'CNAME' || String(record.content).toLowerCase() !== target) return { state: 'other', content };
+        return record.proxied === false ? { state: 'unproxied', content } : { state: 'ok', content };
+      }
+    } catch (error) { lastError = error instanceof Error ? error.message : String(error); }
+    return lastError ? { state: 'unknown', detail: lastError } : { state: 'missing' };
   }
 
   /** The domain the certificate was issued for: `cloudflared tunnel login` binds each certificate to one zone. */

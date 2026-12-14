@@ -48,3 +48,4 @@ export * from './providers/cloudflare-alerts.js';
 export * from './providers/telegram.js';
 export * from './core/tcp-origin.js';
 export * from './core/private-network.js';
+export * from './app/doctor.js';

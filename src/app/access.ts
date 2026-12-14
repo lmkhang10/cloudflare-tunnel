@@ -45,6 +45,15 @@ export class AccessManager {
     return { ...base, available: !reason, reason, accountId: account.id, accountLabel: account.label };
   }
 
+  /** Read only: whether Cloudflare still has the project's Access app, and whether email sign-in can work. */
+  async remoteCheck(projectId: string): Promise<{ appFound: boolean; sameApp: boolean; managed: boolean; oneTimePin?: boolean }> {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (!tunnel?.access || !tunnel.accountId) throw new Error('This project is not protected by Cloudflare Access.');
+    const { client } = this.context(tunnel.accountId);
+    const [app, oneTimePin] = await Promise.all([client.findApp(tunnel.access.hostname), client.hasOneTimePin()]);
+    return { appFound: Boolean(app), sameApp: app?.id === tunnel.access.appId, managed: Boolean(app?.managed), oneTimePin };
+  }
+
   /** Creates the Access application for the project's hostname, or replaces its rules. */
   async protect(projectId: string, raw: { emails?: unknown; clients?: unknown }): Promise<AccessStatus & { warnings: string[] }> {
     const tunnel = this.store.getTunnelForProject(projectId);

@@ -66,7 +66,7 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (url.pathname === '/api/health') return json(res, { ok: true, version: options.version, pid: options.daemon?.pid ?? process.pid, startedAt: options.daemon?.startedAt, daemon: Boolean(options.daemon) });
       if (url.pathname === '/api/session') return json(res, { confirmationToken: token });
       if (url.pathname === '/api/projects') return handle(res, async () => ({ projects: await service.listProjects() }));
-      if (url.pathname === '/api/doctor') return handle(res, () => service.doctor());
+      if (url.pathname === '/api/doctor') return handle(res, () => service.doctor({ deep: url.searchParams.get('deep') === '1', projectId: url.searchParams.get('project') || undefined }));
       if (url.pathname === '/api/settings') return handle(res, async () => call('settingsView'));
       if (url.pathname === '/api/accounts') return handle(res, async () => call('listAccounts'));
       if (url.pathname === '/api/accounts/zone') return handle(res, async () => call('accountZone', url.searchParams.get('accountId') ?? ''));

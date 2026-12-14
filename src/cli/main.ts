@@ -80,6 +80,9 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel alerts telegram [--chat ID] | status | off [--account ID]
                               Cloudflare sends tunnel health changes (Healthy, Degraded, Down, Inactive) to Telegram,
                               even when this computer is off. The bot token goes to Cloudflare and is never saved here.
+  cftunnel doctor [PROJECT] [--deep] [--json]
+                              Check this computer; --deep (or a PROJECT) also asks Cloudflare about accounts, API token,
+                              tunnels, DNS records, Access apps, alerts, service tokens and network routes. Read only.
   cftunnel network list|add|remove [PROJECT] [CIDR] [--vnet NAME] [--allow-public]
                               Send a private network (such as 192.168.1.0/24) through a custom-domain tunnel, so devices
                               signed in to WARP for this Zero Trust organization can reach it. remove takes a CIDR or route id.
@@ -519,6 +522,29 @@ async function alertsCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
+/** `cftunnel doctor [PROJECT] [--deep] [--json]`: local checks, plus Cloudflare checks with --deep or a project. */
+async function doctorCommand() {
+  const [reference] = positionals(1);
+  const service = localService();
+  try {
+    const projectId = reference ? service.resolveProjectId(reference) : undefined;
+    const deep = flag('--deep') || Boolean(projectId);
+    if (deep && !flag('--json')) console.error('Asking Cloudflare… (read only)');
+    const report = await service.doctor({ deep, projectId });
+    if (!report.ok) process.exitCode = 1;
+    if (flag('--json')) return print(report);
+    const mark: Record<string, string> = { passed: '✓', warning: '!', failed: '✗', skipped: '-' };
+    let scope: string | undefined = '';
+    for (const check of report.checks) {
+      if (check.scope !== scope) { scope = check.scope; console.log(`\n${scope ?? 'This computer'}`); }
+      console.log(`  ${mark[check.state] ?? '?'} ${check.name}: ${check.detail}`);
+      if (check.fix && check.state !== 'passed') console.log(`      → ${check.fix}`);
+    }
+    const counts = ['failed', 'warning'].map(state => [state, report.checks.filter(check => check.state === state).length] as const).filter(([, count]) => count);
+    console.log(`\n${counts.length ? counts.map(([state, count]) => `${count} ${state === 'failed' ? 'failed' : `warning${count === 1 ? '' : 's'}`}`).join(', ') : 'All checks passed'}.${deep ? '' : ' Run `cftunnel doctor --deep` to check Cloudflare too.'}`);
+  } finally { service.close(); }
+}
+
 async function networkCommand(sub = 'list') {
   if (!['list', 'add', 'remove'].includes(sub)) throw new Error(`Unknown network command "${sub}". Use list, add, or remove.`);
   const rest = positionals(2);
@@ -659,7 +685,7 @@ async function main() {
   if (command === 'delete' || command === 'rm') return deleteCommand();
   if (command === 'diag' || command === 'cleanup') return toolCommand(command);
   if (command === 'init' && !stdin.isTTY) interactiveRequired();
-  if (command === 'doctor') { const service = localService(); print(await service.doctor()); service.close(); return; }
+  if (command === 'doctor') return doctorCommand();
   // Connectors run inside the background service so they outlive this command.
   const background = async () => remoteService(await ensureDaemon());
   if (command === 'init') return runWizard(flag('--foreground') ? localService() : await background());

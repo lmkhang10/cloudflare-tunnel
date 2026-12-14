@@ -42,7 +42,7 @@ ${icons}
     <div class="list" id="projects"><div class="skeleton"></div><div class="skeleton"></div></div>
   </section>
   <section class="panel compact" aria-labelledby="env-title">
-    <div class="panel-head"><div><h2 id="env-title">Environment</h2><p class="muted" id="env-checked">Checks Node.js, cloudflared, your Cloudflare accounts, and launch at login.</p></div><button class="btn ghost sm" data-action="doctor">Run checks</button></div>
+    <div class="panel-head"><div><h2 id="env-title">Environment</h2><p class="muted" id="env-checked">Checks Node.js, cloudflared, your Cloudflare accounts, and launch at login.</p></div><div class="row-actions"><button class="btn ghost sm" data-action="doctor">Run checks</button><button class="btn ghost sm" data-action="doctor-deep" title="Ask Cloudflare about each account and custom domain: certificate, API token, DNS, Access, alerts and routes. Read only.">Check Cloudflare</button></div></div>
     <div class="checks" id="checks"><div class="check"><i class="dot"></i><div><b>Not checked yet</b><span>Checks run when the page opens.</span></div></div></div>
   </section>
 </main>
@@ -248,7 +248,7 @@ input[aria-invalid=true]{border-color:var(--danger)}
 
 .checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:var(--sp-2) var(--sp-4);padding:0 var(--sp-5) var(--sp-4)}
 .check{display:flex;gap:var(--sp-2);align-items:flex-start;font-size:var(--fs-sm)}.check .dot{margin-top:6px}
-.check b{display:block;font-weight:600}.check span{display:block;color:var(--text-2);font-size:var(--fs-xs)}
+.check b{display:block;font-weight:600}.check .check-hint{color:var(--text-1);margin-top:2px}.check span{display:block;color:var(--text-2);font-size:var(--fs-xs)}
 .check-fix{font-size:var(--fs-xs);font-weight:600}
 .panel.flash{animation:flash 1.2s var(--ease)}
 @keyframes flash{0%{box-shadow:0 0 0 0 transparent}20%{box-shadow:0 0 0 4px var(--accent-soft),var(--shadow-md)}100%{box-shadow:var(--shadow-sm)}}
@@ -535,13 +535,13 @@ async function saveEdit(){const f=q('#edit-form'),p=projects.find(x=>x.id===edit
 
 /* ---------- environment ---------- */
 const checkFixes={'cloudflared':['cloudflared','Set the cloudflared path'],'Cloudflare accounts':['accounts','Connect an account'],'Launch at login':['general','Turn on']};
-function checkHtml(c){const dot=c.state==='passed'?'ok':c.state==='failed'?'bad':c.state==='warning'?'warn':'';const fix=c.state!=='passed'&&checkFixes[c.name];return '<div class="check"><i class="dot '+dot+'"></i><div><b>'+esc(c.name)+'</b><span>'+esc(c.detail)+'</span>'+(fix?'<a href="#" class="check-fix" data-open-settings="'+fix[0]+'">'+esc(fix[1])+' →</a>':'')+'</div></div>'}
+function checkHtml(c){const dot=c.state==='passed'?'ok':c.state==='failed'?'bad':c.state==='warning'?'warn':'';const fix=c.state!=='passed'&&!c.scope&&checkFixes[c.name];return '<div class="check"><i class="dot '+dot+'"></i><div><b>'+(c.scope?esc(c.scope)+' · ':'')+esc(c.name)+'</b><span>'+esc(c.detail)+'</span>'+(c.fix&&c.state!=='passed'?'<span class="check-hint">'+esc(c.fix)+'</span>':'')+(fix?'<a href="#" class="check-fix" data-open-settings="'+fix[0]+'">'+esc(fix[1])+' →</a>':'')+'</div></div>'}
 /* Manual runs (from a button) get visible feedback: busy buttons, a summary toast, and the panel scrolled into view. */
-async function doctor(manual){
-  const buttons=qa('[data-action="doctor"]');
+async function doctor(manual,deep){
+  const buttons=qa(deep?'[data-action="doctor-deep"]':'[data-action="doctor"]');
   if(manual)buttons.forEach(b=>{b.disabled=true;b._label=b.innerHTML;b.innerHTML='<span class="spinner" aria-hidden="true"></span>Checking…'});
   try{
-    const data=await api('/api/doctor');
+    const data=await api('/api/doctor'+(deep?'?deep=1':''));
     q('#checks').innerHTML=data.checks.map(checkHtml).join('');
     q('#env-checked').textContent='Last checked '+new Date().toLocaleTimeString()+'.';
     const failed=data.checks.filter(c=>c.state==='failed'),attention=data.checks.filter(c=>c.state==='failed'||c.state==='warning');
@@ -592,6 +592,7 @@ document.addEventListener('click',async e=>{
   if(t.dataset.openUrl){closeMenus();return window.open(t.dataset.openUrl,'_blank','noreferrer')}
   if(t.dataset.action==='refresh')return load();
   if(t.dataset.action==='doctor')return doctor(true);
+  if(t.dataset.action==='doctor-deep')return doctor(true,true);
   if(t.dataset.action==='dns-flush'){e.preventDefault();return flushDns(t)}
   if(t.dataset.dnsCheck){closeMenus();return checkDns(t.dataset.dnsCheck,t)}
   if(t.dataset.action==='start-all'||t.dataset.action==='stop-all')return runBulkCommand(t.dataset.action);

@@ -109,6 +109,18 @@ cftunnel connect ssh.example.com --ssh-config   # or add a ProxyCommand entry an
 
 A browser window opens for the Access login. Scripts can use a service token instead by setting `TUNNEL_SERVICE_TOKEN_ID` and `TUNNEL_SERVICE_TOKEN_SECRET`. `cftunnel url PROJECT` prints the connect command for a TCP project.
 
+## Check everything with doctor
+
+`cftunnel doctor --deep` asks Cloudflare whether what this app set up still matches, and prints a fix for each problem. It only reads; nothing is changed. Pass a project to check just that one, and `--json` for scripts (the exit code is 1 when a check fails). The dashboard's **Check Cloudflare** button runs the same checks.
+
+| Per account | Per custom-domain project |
+| --- | --- |
+| Certificate still signs in | Tunnel still exists; stale connections or a connector with no connection |
+| API token works for Access and alerts when they are in use | DNS record is a proxied CNAME to this tunnel; hostnames Universal SSL does not cover |
+| Telegram alert still exists and its last delivery | Local app (HTTP or TCP) answers |
+| Service tokens in use that expired, expire within 30 days, or were deleted | Access app still exists and One-time PIN is on for email rules |
+| | Network routes and WARP Split Tunnels |
+
 ## Reach a whole private network with WARP
 
 A custom-domain tunnel can also carry a private network, so your laptop or phone reaches home or office IPs (a NAS, a router, a database) as if it were on the LAN. Devices sign in with the Cloudflare One (WARP) client to the account's Zero Trust organization, which is free for up to 50 users.
@@ -168,7 +180,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |
-| `cftunnel doctor` | Check Node.js, cloudflared, and accounts |
+| `cftunnel doctor [PROJECT] [--deep]` | Check Node.js, cloudflared and accounts; `--deep` also checks Cloudflare (see below) |
 | `cftunnel dns check --project <id>` | Check that this computer resolves a custom domain |
 | `cftunnel dns flush` | Clear the DNS cache (macOS asks for your password) |
 
