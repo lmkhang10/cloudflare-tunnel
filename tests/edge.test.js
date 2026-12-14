@@ -344,3 +344,16 @@ test('checkFeatures probes Workers, Cache Rules and Analytics, and reports each 
   assert.deepEqual(cloudflare.calls.filter(call => !call.startsWith('GET ') && !call.endsWith('/graphql')), [], 'read only');
   await h.dispose();
 });
+
+test('the dashboard offers doctor repairs and reads network routes', async () => {
+  const { dashboardPage } = await import('../dist/ui/page.js');
+  const page = dashboardPage('test');
+  assert.match(page, /data-action="doctor-fix"/); assert.match(page, /'no-cache':'no-cache'/);
+  const service = { listNetworkRoutes: async id => ({ routes: [{ id: 'r1', network: '192.168.1.0/24', comment: id }] }) };
+  const server = createServer({ service, sessionToken: 'tok' });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const body = await (await fetch(`http://127.0.0.1:${server.address().port}/api/projects/p1/network`)).json();
+    assert.deepEqual(body.routes.map(route => [route.network, route.comment]), [['192.168.1.0/24', 'p1']]);
+  } finally { server.close(); }
+});

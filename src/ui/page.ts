@@ -240,6 +240,7 @@ input[aria-invalid=true]{border-color:var(--danger)}
 .row-extra:empty{display:none}
 .details{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-md);padding:var(--sp-3) var(--sp-4);display:grid;gap:var(--sp-3)}
 .kv{display:grid;grid-template-columns:150px 1fr;gap:6px var(--sp-3);font-size:var(--fs-sm)}.kv>span{color:var(--text-2)}
+.check-action{margin-top:6px;justify-self:start}
 .traffic{display:grid;gap:var(--sp-2)}.traffic-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2)}.spark{width:100%;height:40px;fill:var(--accent,#f38020)}
 .details pre,.result-box pre{margin:0;max-height:220px;overflow:auto;padding:var(--sp-3);border-radius:var(--r-md);background:#0d1117;color:#d6deeb;white-space:pre-wrap;word-break:break-all}
 .empty-state{padding:var(--sp-8) var(--sp-5);text-align:center}
@@ -495,6 +496,7 @@ async function renderDetails(id){
     let html='<div class="kv"><span>Local process</span><b>'+esc(health.localProcess||'unknown')+'</b><span>Cloudflare connector</span><b>'+esc(health.cloudflareConnector||'unknown')+'</b><span>Project folder</span><code>'+esc(project.path)+'</code>'+(tunnel.name?'<span>Tunnel</span><code>'+esc(tunnel.name)+'</code>':'')+(originText?'<span>Origin options</span><span>'+esc(originText)+'</span>':'')+((tunnel.allowedEmails||[]).length?'<span>Who can open it</span><span>'+esc(tunnel.allowedEmails.join(', '))+'</span>':'')+(tunnel.kind==='named'?'<span>Offline page</span><span>'+(p.offlinePage?'On: shown when the tunnel is down':'Off <span class="hint">(Edit to turn on)</span>')+'</span><span>Cloudflare cache</span><span>'+(p.noCache?'Off for this hostname (No cache)':'Normal')+'</span>':'')+(project.logFile?'<span>Log file</span><code>'+esc(project.logFile)+'</code>':'')+'</div>';
     if(p.publicUrl){const qr=await qrFor(id,p.publicUrl);if(qr)html+='<div class="qr">'+qr+'<span class="hint">Scan to open '+esc(p.publicUrl)+' on a phone.</span></div>'}
     html+='<div class="tools">'+(p.status==='Running'?'<button type="button" class="btn secondary sm" data-action="diag" data-project="'+esc(id)+'">Collect diagnostics</button>':'')+(tunnel.kind==='named'&&tunnel.uuid?'<button type="button" class="btn secondary sm" data-action="cleanup" data-project="'+esc(id)+'" title="Removes connections Cloudflare still lists after a crash. A running connector reconnects by itself.">Clean up stale connections</button>':'')+'</div>';
+    if(tunnel.kind==='named'&&tunnel.uuid)html+=networkHtml(id);
     if(tunnel.kind==='named'&&tunnel.hostname)html+=trafficHtml(id);
     if((project.events||[]).length)html+='<ul class="history" aria-label="Recent activity">'+project.events.slice(0,8).map(ev=>'<li><time datetime="'+esc(ev.createdAt)+'">'+esc(new Date(ev.createdAt).toLocaleString())+'</time><b>'+esc(ev.title)+'</b> '+esc(ev.message)+'</li>').join('')+'</ul>';
     if(tunnel.kind==='named')html+='<div class="setting"><div><b>Cloudflare account</b><span>Changing it creates a new tunnel in that account on the next start.</span></div><select data-project-account="'+esc(id)+'" data-current="'+esc(p.accountId||'')+'">'+accountOptions(p.accountId||'',true)+'</select></div>';
@@ -506,6 +508,14 @@ async function renderDetails(id){
     box.innerHTML=html;box._html=html;const next=q('pre',box);if(next)next.scrollTop=atBottom?next.scrollHeight:offset}
   catch(e){box.innerHTML='<div class="notice danger">'+esc(e.message)+'</div>'}
 }
+/** Network routes are read from Cloudflare once each time Details opens, not on every 5-second refresh. */
+const networkCache={};
+function networkHtml(id){const n=networkCache[id];
+  if(!n){networkCache[id]={loading:true};api('/api/projects/'+encodeURIComponent(id)+'/network').then(r=>{networkCache[id]={routes:r.routes||[]}},e=>{networkCache[id]={error:e.message}}).finally(()=>{if(openDetails.has(id))renderDetails(id)});return ''}
+  if(n.loading)return '';
+  if(n.error)return '<div class="kv"><span>Network routes</span><span class="hint">Could not read them: '+esc(n.error)+'</span></div>';
+  if(!n.routes.length)return '';
+  return '<div class="kv"><span>Network routes</span><span>'+n.routes.map(r=>'<code>'+esc(r.network)+'</code>'+(r.comment?' <span class="hint">'+esc(r.comment)+'</span>':'')).join('<br>')+'<br><span class="hint">Reachable by devices signed in to WARP. Change them with <code>cftunnel network</code>.</span></span></div>'}
 const trafficCache={};
 function trafficHtml(id){const t=trafficCache[id];const button='<button type="button" class="btn secondary sm" data-action="traffic" data-project="'+esc(id)+'"'+(t&&t.loading?' disabled':'')+'>'+(t&&t.loading?'<span class="spinner" aria-hidden="true"></span>Loading…':t&&t.data?'Refresh':'Show traffic (24h)')+'</button>';
   if(!t||(!t.data&&!t.error))return '<div class="traffic"><div class="traffic-head"><b>Traffic</b>'+button+'</div><span class="hint">Requests, errors and data for this hostname, from Cloudflare. Needs an API token with Analytics → Read.</span></div>';
@@ -527,7 +537,7 @@ async function qrFor(id,url){const key=id+' '+url;if(!qrCache.has(key)){try{qrCa
 async function runTool(button,tool){const id=button.dataset.project,label=button.textContent;button.disabled=true;button.innerHTML='<span class="spinner" aria-hidden="true"></span>'+(tool==='diagnostics'?'Collecting…':'Cleaning up…');
   try{const r=await api('/api/projects/'+encodeURIComponent(id)+'/'+tool,{method:'POST',body:'{}'});toast(tool==='diagnostics'?'Diagnostics saved to '+r.file:'Stale connections removed',undefined,tool==='diagnostics'?10000:undefined)}
   catch(e){toast(e.message,'error')}finally{button.disabled=false;button.textContent=label}}
-function toggleDetails(id){if(openDetails.has(id)){openDetails.delete(id);const box=q('[data-details="'+CSS.escape(id)+'"]');if(box){box.classList.add('hidden');box.innerHTML='';box._html=''}}else{openDetails.add(id);renderDetails(id)}}
+function toggleDetails(id){if(openDetails.has(id)){openDetails.delete(id);delete networkCache[id];const box=q('[data-details="'+CSS.escape(id)+'"]');if(box){box.classList.add('hidden');box.innerHTML='';box._html=''}}else{openDetails.add(id);renderDetails(id)}}
 
 /* ---------- edit ---------- */
 let editId=null;
@@ -584,7 +594,17 @@ async function saveEdit(){const f=q('#edit-form'),p=projects.find(x=>x.id===edit
 
 /* ---------- environment ---------- */
 const checkFixes={'cloudflared':['cloudflared','Set the cloudflared path'],'Cloudflare accounts':['accounts','Connect an account'],'Launch at login':['general','Turn on']};
-function checkHtml(c){const dot=c.state==='passed'?'ok':c.state==='failed'?'bad':c.state==='warning'?'warn':'';const fix=c.state!=='passed'&&!c.scope&&checkFixes[c.name];return '<div class="check"><i class="dot '+dot+'"></i><div><b>'+(c.scope?esc(c.scope)+' · ':'')+esc(c.name)+'</b><span>'+esc(c.detail)+'</span>'+(c.fix&&c.state!=='passed'?'<span class="check-hint">'+esc(c.fix)+'</span>':'')+(fix?'<a href="#" class="check-fix" data-open-settings="'+fix[0]+'">'+esc(fix[1])+' →</a>':'')+'</div></div>'}
+function checkHtml(c){const dot=c.state==='passed'?'ok':c.state==='failed'?'bad':c.state==='warning'?'warn':'';const fix=c.state!=='passed'&&!c.scope&&checkFixes[c.name];return '<div class="check"><i class="dot '+dot+'"></i><div><b>'+(c.scope?esc(c.scope)+' · ':'')+esc(c.name)+'</b><span>'+esc(c.detail)+'</span>'+(c.fix&&c.state!=='passed'?'<span class="check-hint">'+esc(c.fix)+'</span>':'')+(fix?'<a href="#" class="check-fix" data-open-settings="'+fix[0]+'">'+esc(fix[1])+' →</a>':'')+(c.action&&c.state!=='passed'?'<button type="button" class="btn secondary sm check-action" data-action="doctor-fix" data-kind="'+esc(c.action.kind)+'" data-project="'+esc(c.action.projectId)+'" data-confirm="'+esc(c.action.confirm||'')+'">'+esc(c.action.label)+'</button>':'')+'</div></div>'}
+/** One-click repairs offered by doctor. Each maps to a project endpoint that already exists. */
+const fixEndpoints={cleanup:'cleanup-connections',retry:'retry','replace-dns':'replace-dns',restart:'restart',access:'access',offline:'offline','no-cache':'no-cache'};
+async function doctorFix(button){const kind=button.dataset.kind,id=button.dataset.project,endpoint=fixEndpoints[kind];if(!endpoint||!id)return;
+  if(button.dataset.confirm&&!confirm(button.dataset.confirm))return;
+  const label=button.textContent;button.disabled=true;button.innerHTML='<span class="spinner" aria-hidden="true"></span>Working…';
+  try{const r=await api('/api/projects/'+encodeURIComponent(id)+'/'+endpoint,{method:'POST',body:'{}'});
+    if(r&&r.state==='failed'){const d=describeError(r.error);toast(d.title+(d.detail?': '+d.detail:''),'error',10000)}
+    else{const warnings=(r&&r.warnings||[]).filter(w=>!/^Browsers can still|100,000 requests/.test(w));toast(warnings.length?'Done. '+warnings.join(' '):'Done. Checking again…',warnings.length?'error':'',warnings.length?10000:0)}
+    load();await doctor(false,true)}
+  catch(e){toast(e.message,'error',10000);button.disabled=false;button.textContent=label}}
 /* Manual runs (from a button) get visible feedback: busy buttons, a summary toast, and the panel scrolled into view. */
 async function doctor(manual,deep){
   const buttons=qa(deep?'[data-action="doctor-deep"]':'[data-action="doctor"]');
@@ -642,6 +662,7 @@ document.addEventListener('click',async e=>{
   if(t.dataset.action==='refresh')return load();
   if(t.dataset.action==='doctor')return doctor(true);
   if(t.dataset.action==='doctor-deep')return doctor(true,true);
+  if(t.dataset.action==='doctor-fix')return doctorFix(t);
   if(t.dataset.action==='dns-flush'){e.preventDefault();return flushDns(t)}
   if(t.dataset.dnsCheck){closeMenus();return checkDns(t.dataset.dnsCheck,t)}
   if(t.dataset.action==='start-all'||t.dataset.action==='stop-all')return runBulkCommand(t.dataset.action);

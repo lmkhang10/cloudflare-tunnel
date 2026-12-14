@@ -110,3 +110,24 @@ test('reads a DNS record and says whether it points at the tunnel', async () => 
   assert.equal((await client([]).checkTunnelRecord('shop.example.com', UUID)).state, 'missing');
   await rm(root, { recursive: true, force: true });
 });
+
+test('checks that can be repaired carry a one-click action, with a confirmation for risky ones', async () => {
+  const h = await setup({ access: { appId: 'app1', hostname: 'shop.example.com', emails: ['a@example.com'], clients: [] } });
+  let checks = await deepChecks(ports(h, {
+    listTunnels: async () => ({ ok: true, value: [] }),
+    dnsRecord: async () => ({ state: 'other', content: 'A 1.2.3.4' }),
+    access: { checkToken: async () => undefined, remoteCheck: async () => ({ appFound: false, sameApp: false, managed: false }), listClients: async () => ({ clients: [] }) },
+  }));
+  assert.deepEqual(find(checks, 'Tunnel').action.kind, 'retry'); assert.match(find(checks, 'Tunnel').action.confirm, /Create tunnel shop again/);
+  assert.equal(find(checks, 'DNS').action.kind, 'replace-dns'); assert.match(find(checks, 'DNS').action.confirm, /A 1\.2\.3\.4/);
+  assert.deepEqual(find(checks, 'Access').action, { kind: 'access', projectId: h.project.id, label: 'Protect it again' });
+
+  checks = await deepChecks(ports(h, { isRunning: () => false, listTunnels: async () => ({ ok: true, value: [{ uuid: UUID, connections: 3 }] }) }));
+  assert.equal(find(checks, 'Tunnel').action.kind, 'cleanup'); assert.match(find(checks, 'Tunnel').action.confirm, /3 connections/);
+  checks = await deepChecks(ports(h, { listTunnels: async () => ({ ok: true, value: [{ uuid: UUID, connections: 0 }] }) }));
+  assert.equal(find(checks, 'Tunnel').action.kind, 'restart'); assert.equal(find(checks, 'Tunnel').action.confirm, undefined);
+
+  checks = await deepChecks(ports(h));
+  assert.ok(checks.every(check => !check.action), 'nothing to repair on a healthy setup');
+  await h.close();
+});

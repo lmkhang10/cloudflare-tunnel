@@ -7,7 +7,12 @@ import { isTcpOrigin } from '../core/tcp-origin.js';
 
 export type CheckState = 'passed' | 'warning' | 'failed' | 'skipped';
 /** One line of `cftunnel doctor`. `scope` names the account or project it is about; `fix` is what to do next. */
-export interface DoctorCheck { name: string; state: CheckState; detail: string; fix?: string; scope?: string; }
+export interface DoctorCheck { name: string; state: CheckState; detail: string; fix?: string; scope?: string; action?: DoctorAction; }
+/**
+ * A one-click repair the dashboard can offer for a check. Each kind maps to an existing project endpoint;
+ * `confirm` is shown first when the repair changes something the person may not expect.
+ */
+export interface DoctorAction { kind: 'cleanup' | 'retry' | 'replace-dns' | 'restart' | 'access' | 'offline' | 'no-cache'; projectId: string; label: string; confirm?: string; }
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: { summary?: string; reason?: string; code?: string } };
 
@@ -126,9 +131,9 @@ async function projectChecks(ports: DoctorPorts, tunnel: SavedTunnel, observed: 
   else if (!listed) checks.push({ scope, name: 'Tunnel', state: 'skipped', detail: 'The account could not be read (see its Certificate check).' });
   else {
     const remote = observed.get(tunnel.uuid);
-    if (!remote) checks.push({ scope, name: 'Tunnel', state: 'failed', detail: `Tunnel ${tunnel.name} no longer exists in Cloudflare.`, fix: `cftunnel retry ${id} creates it again.` });
-    else if (running && remote.connections === 0) checks.push({ scope, name: 'Tunnel', state: 'warning', detail: 'The connector runs here, but Cloudflare sees no connection.', fix: `Read \`cftunnel logs ${id}\`, then \`cftunnel restart ${id}\`.` });
-    else if (!running && remote.connections > 0) checks.push({ scope, name: 'Tunnel', state: 'warning', detail: `Stopped here, but Cloudflare lists ${remote.connections} connection${remote.connections === 1 ? '' : 's'}: another computer runs it, or they are stale.`, fix: `cftunnel cleanup ${id}` });
+    if (!remote) checks.push({ scope, name: 'Tunnel', state: 'failed', detail: `Tunnel ${tunnel.name} no longer exists in Cloudflare.`, fix: `cftunnel retry ${id} creates it again.`, action: { kind: 'retry', projectId: tunnel.projectId, label: 'Create it again', confirm: `Create tunnel ${tunnel.name} again in Cloudflare, point ${tunnel.hostname} at it and start the connector?` } });
+    else if (running && remote.connections === 0) checks.push({ scope, name: 'Tunnel', state: 'warning', detail: 'The connector runs here, but Cloudflare sees no connection.', fix: `Read \`cftunnel logs ${id}\`, then \`cftunnel restart ${id}\`.`, action: { kind: 'restart', projectId: tunnel.projectId, label: 'Restart connector' } });
+    else if (!running && remote.connections > 0) checks.push({ scope, name: 'Tunnel', state: 'warning', detail: `Stopped here, but Cloudflare lists ${remote.connections} connection${remote.connections === 1 ? '' : 's'}: another computer runs it, or they are stale.`, fix: `cftunnel cleanup ${id}`, action: { kind: 'cleanup', projectId: tunnel.projectId, label: 'Clean up connections', confirm: `Remove the ${remote.connections} connection${remote.connections === 1 ? '' : 's'} Cloudflare lists for ${tunnel.name}? If another computer still runs this tunnel, its connector reconnects by itself.` } });
     else checks.push({ scope, name: 'Tunnel', state: 'passed', detail: running ? `Connected (${remote.connections} connection${remote.connections === 1 ? '' : 's'}).` : 'Exists; the connector is stopped.' });
   }
 
@@ -137,8 +142,8 @@ async function projectChecks(ports: DoctorPorts, tunnel: SavedTunnel, observed: 
   if (dns.state === 'ok') checks.push(deep
     ? { scope, name: 'DNS', state: 'warning', detail: `${tunnel.hostname} points at the tunnel, but it is two or more levels below the domain, which the free Universal SSL certificate does not cover.`, fix: 'Use a hostname one level below the domain, or add an advanced certificate.' }
     : { scope, name: 'DNS', state: 'passed', detail: `${tunnel.hostname} points at the tunnel.` });
-  else if (dns.state === 'missing') checks.push({ scope, name: 'DNS', state: 'failed', detail: `No DNS record for ${tunnel.hostname}.`, fix: `cftunnel retry ${id}` });
-  else if (dns.state === 'other') checks.push({ scope, name: 'DNS', state: 'failed', detail: `${tunnel.hostname} points elsewhere (${dns.content}).`, fix: `cftunnel retry ${id} --replace-dns` });
+  else if (dns.state === 'missing') checks.push({ scope, name: 'DNS', state: 'failed', detail: `No DNS record for ${tunnel.hostname}.`, fix: `cftunnel retry ${id}`, action: { kind: 'retry', projectId: tunnel.projectId, label: 'Create the record', confirm: `Create the DNS record for ${tunnel.hostname} and start the connector?` } });
+  else if (dns.state === 'other') checks.push({ scope, name: 'DNS', state: 'failed', detail: `${tunnel.hostname} points elsewhere (${dns.content}).`, fix: `cftunnel retry ${id} --replace-dns`, action: { kind: 'replace-dns', projectId: tunnel.projectId, label: 'Point it at this tunnel', confirm: `Replace the DNS record for ${tunnel.hostname} (${dns.content}) so it points at this tunnel? Whatever it points at now stops receiving that traffic.` } });
   else if (dns.state === 'unproxied') checks.push({ scope, name: 'DNS', state: 'failed', detail: `The CNAME for ${tunnel.hostname} is DNS only, so visitors cannot reach the tunnel.`, fix: 'Turn on the orange-cloud proxy for the record in the Cloudflare dashboard.' });
   else checks.push({ scope, name: 'DNS', state: 'skipped', detail: `Could not read DNS: ${dns.detail ?? 'unknown error'}` });
 
@@ -152,7 +157,7 @@ async function projectChecks(ports: DoctorPorts, tunnel: SavedTunnel, observed: 
   if (tunnel.access && ports.access) {
     try {
       const remote = await ports.access.remoteCheck(tunnel.projectId);
-      if (!remote.appFound) checks.push({ scope, name: 'Access', state: 'failed', detail: `The Access app for ${tunnel.access.hostname} was deleted, so the hostname is public.`, fix: `cftunnel access protect ${id}` });
+      if (!remote.appFound) checks.push({ scope, name: 'Access', state: 'failed', detail: `The Access app for ${tunnel.access.hostname} was deleted, so the hostname is public.`, fix: `cftunnel access protect ${id}`, action: { kind: 'access', projectId: tunnel.projectId, label: 'Protect it again' } });
       else if (!remote.sameApp || !remote.managed) checks.push({ scope, name: 'Access', state: 'warning', detail: 'The hostname is protected by an Access app this tool did not create, so its rules may differ.', fix: 'Review it in Zero Trust → Access → Applications.' });
       else if (tunnel.access.emails.length && remote.oneTimePin === false) checks.push({ scope, name: 'Access', state: 'warning', detail: 'Email sign-in is allowed, but the One-time PIN login method is off, so nobody can sign in by email.', fix: 'Add One-time PIN in Zero Trust → Settings → Authentication.' });
       else checks.push({ scope, name: 'Access', state: 'passed', detail: `Protected (${[tunnel.access.emails.length && `${tunnel.access.emails.length} email rule${tunnel.access.emails.length === 1 ? '' : 's'}`, tunnel.access.clients.length && `${tunnel.access.clients.length} service token${tunnel.access.clients.length === 1 ? '' : 's'}`].filter(Boolean).join(', ')}).` });
@@ -162,7 +167,7 @@ async function projectChecks(ports: DoctorPorts, tunnel: SavedTunnel, observed: 
   if (tunnel.offline && ports.offline) {
     try {
       const remote = await ports.offline.remoteCheck(tunnel.projectId);
-      if (!remote.routeFound) checks.push({ scope, name: 'Offline page', state: 'failed', detail: `The Worker route for ${tunnel.offline.hostname} was deleted in Cloudflare, so visitors see Cloudflare's error when the tunnel is down.`, fix: `cftunnel offline on ${id}` });
+      if (!remote.routeFound) checks.push({ scope, name: 'Offline page', state: 'failed', detail: `The Worker route for ${tunnel.offline.hostname} was deleted in Cloudflare, so visitors see Cloudflare's error when the tunnel is down.`, fix: `cftunnel offline on ${id}`, action: { kind: 'offline', projectId: tunnel.projectId, label: 'Turn it on again' } });
       else if (!remote.ownScript) checks.push({ scope, name: 'Offline page', state: 'warning', detail: `The route for ${tunnel.offline.hostname} now runs the Worker "${remote.script ?? 'none'}", not the offline page.`, fix: 'Review it in Cloudflare (Workers Routes), or run `cftunnel offline off` to forget the page.' });
       else checks.push({ scope, name: 'Offline page', state: 'passed', detail: `Shown when the tunnel is down. Each request counts against the Workers Free limit of 100,000 a day.` });
     } catch (error) { checks.push({ scope, name: 'Offline page', state: 'skipped', detail: `Could not read the Worker route: ${errorText(error)}` }); }
@@ -171,8 +176,8 @@ async function projectChecks(ports: DoctorPorts, tunnel: SavedTunnel, observed: 
   if (tunnel.noCache && ports.offline?.noCacheCheck) {
     try {
       const remote = await ports.offline.noCacheCheck(tunnel.projectId);
-      if (!remote.ruleFound) checks.push({ scope, name: 'No cache', state: 'failed', detail: `The Cache Rule for ${tunnel.noCache.hostname} was deleted in Cloudflare, so the hostname is cached again.`, fix: `cftunnel cache on ${id}` });
-      else if (!remote.bypass) checks.push({ scope, name: 'No cache', state: 'warning', detail: 'The Cache Rule was edited or turned off in Cloudflare, so it may no longer bypass the cache.', fix: `cftunnel cache on ${id}` });
+      if (!remote.ruleFound) checks.push({ scope, name: 'No cache', state: 'failed', detail: `The Cache Rule for ${tunnel.noCache.hostname} was deleted in Cloudflare, so the hostname is cached again.`, fix: `cftunnel cache on ${id}`, action: { kind: 'no-cache', projectId: tunnel.projectId, label: 'Add the rule again' } });
+      else if (!remote.bypass) checks.push({ scope, name: 'No cache', state: 'warning', detail: 'The Cache Rule was edited or turned off in Cloudflare, so it may no longer bypass the cache.', fix: `cftunnel cache on ${id}`, action: { kind: 'no-cache', projectId: tunnel.projectId, label: 'Repair the rule' } });
       else checks.push({ scope, name: 'No cache', state: 'passed', detail: `Cloudflare does not cache ${tunnel.noCache.hostname}.` });
     } catch (error) { checks.push({ scope, name: 'No cache', state: 'skipped', detail: `Could not read Cache Rules: ${errorText(error)}` }); }
   }
