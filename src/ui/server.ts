@@ -80,6 +80,8 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (accessView) return handle(res, async () => call('accessStatus', id(accessView[1])));
       const offlineView = url.pathname.match(/^\/api\/projects\/([^/]+)\/offline$/);
       if (offlineView) return handle(res, async () => call('offlineStatus', id(offlineView[1])));
+      const connectors = url.pathname.match(/^\/api\/projects\/([^/]+)\/connectors$/);
+      if (connectors) return handle(res, () => call('connectors', id(connectors[1])));
       const network = url.pathname.match(/^\/api\/projects\/([^/]+)\/network$/);
       if (network) return handle(res, async () => {
         const result = await call('listNetworkRoutes', id(network[1]));

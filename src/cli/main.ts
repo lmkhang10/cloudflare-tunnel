@@ -86,6 +86,12 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel offline on [PROJECT] [--title TEXT] [--message TEXT] | off | status
                               Custom domains: show your own "back soon" page instead of a Cloudflare error whenever the
                               tunnel or the app is down, even with this computer asleep. Runs as a Cloudflare Worker.
+  cftunnel replica [PROJECT] [--out DIR] [--origin URL] [--force]
+                              Write what a second machine needs to run this tunnel too (Docker Compose or systemd),
+                              so the hostname stays up while this computer sleeps. The folder holds the tunnel's
+                              credentials: copy it over SSH, never through chat or git.
+  cftunnel connectors [PROJECT] [--json]
+                              List the connectors Cloudflare sees for the tunnel: this computer and any replicas.
   cftunnel quota [--json]        What custom domains use of Cloudflare's limits: WAF and Cache Rules per zone,
                               Worker requests today (the offline page). Read only.
   cftunnel waf status|off|repair [PROJECT]
@@ -146,7 +152,7 @@ function originFlags(current: Record<string, unknown> = {}): Record<string, unkn
   return touched ? next : undefined;
 }
 function allowedEmailsFlag(): string | undefined { return args.includes('--allow-email') ? value('--allow-email') ?? '' : args.includes('--allow-emails') ? value('--allow-emails') ?? '' : undefined; }
-const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet', '--title', '--message', '--hours', '--scanners', '--countries', '--login-limit', '--login-paths', '--login-requests']);
+const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet', '--title', '--message', '--hours', '--scanners', '--countries', '--login-limit', '--login-paths', '--login-requests', '--out', '--origin']);
 /** The project named by --project or the first positional argument, else the project saved for this folder. */
 async function projectRef(service: any, options: { required?: boolean } = {}): Promise<string | undefined> {
   let reference = value('--project');
@@ -604,6 +610,45 @@ async function cacheCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
+/** `cftunnel replica [PROJECT] [--out DIR] [--origin URL] [--force]`: files for a second connector. */
+async function replicaCommand() {
+  const service = localService();
+  try {
+    const projectId = service.resolveProjectId(positionals(1)[0] ?? value('--project') ?? process.cwd());
+    const project = await service.getProject(projectId);
+    const dir = value('--out') ?? path.join(process.cwd(), `cftunnel-replica-${String(project.tunnel?.name ?? 'tunnel').toLowerCase().replace(/[^a-z0-9-]+/g, '-')}`);
+    const result = await service.writeReplica(projectId, dir, { origin: value('--origin'), force: flag('--force') });
+    if (flag('--json')) return print(result);
+    console.log(`Wrote ${result.files.join(', ')} to ${result.dir}`);
+    for (const warning of result.warnings) console.log(`! ${warning}`);
+    console.log('On the other machine, in that folder: `docker compose up -d`, or follow README.txt for systemd.');
+    console.log(`Then \`cftunnel connectors ${projectId.slice(0, 8)}\` here should list two connectors.`);
+  } finally { service.close(); }
+}
+
+/** `cftunnel connectors [PROJECT] [--json]`: connectors Cloudflare sees for a tunnel. */
+async function connectorsCommand() {
+  // The background service knows which connector runs here; an older one without this API falls back to a local read.
+  const running = await connectDaemon(dataDir);
+  let service = running ? remoteService(running) : localService();
+  try {
+    const projectId = await service.resolveProjectId(positionals(1)[0] ?? value('--project') ?? process.cwd());
+    let connectors: any[]; let unknown = false;
+    try { ({ connectors } = await service.connectors(projectId)); }
+    catch (error) { if (!service.remote) throw error; service.close(); service = localService(); unknown = true; ({ connectors } = await service.connectors(projectId)); }
+    if (flag('--json')) return print(connectors);
+    if (!connectors.length) return console.log('No connector is running for this tunnel anywhere.');
+    for (const connector of connectors) {
+      const where = unknown ? 'connector' : connector.here ? 'this computer' : 'another machine';
+      const since = connector.runAt ? `, since ${new Date(connector.runAt).toLocaleString()}` : '';
+      console.log(`${pad(where, 16)} ${connector.connections} connection${connector.connections === 1 ? '' : 's'} (${connector.colos.join(', ') || '-'})  cloudflared ${connector.version ?? '?'} ${connector.arch ?? ''}${connector.originIp && !connector.here ? `  from ${connector.originIp}` : ''}${since}`);
+    }
+    const others = connectors.filter((connector: any) => !connector.here).length;
+    if (unknown) console.log('The background service is older than this cftunnel, so it cannot say which connector is this computer. Restart it after updating.');
+    else if (others && !connectors.some((connector: any) => connector.here)) console.log('This computer does not run it right now; the hostname is served by the other machine.');
+  } finally { service.close(); }
+}
+
 /** `cftunnel quota [--json]`: Cloudflare limits used per account and zone. */
 async function quotaCommand() {
   const service = localService();
@@ -904,6 +949,8 @@ async function main() {
   if (command === 'cache') return cacheCommand(args[1]);
   if (command === 'waf') return wafCommand(args[1]);
   if (command === 'quota') return quotaCommand();
+  if (command === 'replica') return replicaCommand();
+  if (command === 'connectors') return connectorsCommand();
   if (command === 'connect') return connectHostCommand();
   if (command === 'network') return networkCommand(args[1]);
   if (command === 'update') return update();

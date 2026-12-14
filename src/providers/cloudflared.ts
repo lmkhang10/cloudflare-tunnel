@@ -130,6 +130,20 @@ export class CloudflaredAdapter {
     return result.exitCode === 0 ? { ok: true, value: { deleted: true } } : this.failure(result);
   }
 
+  /** The connectors Cloudflare lists for the tunnel: one per running cloudflared, each with its connections. */
+  async connectors(tunnel: string): Promise<Result<TunnelConnector[]>> {
+    const result = await this.tunnel(['info', '--output', 'json', tunnel]);
+    if (result.exitCode !== 0) return this.failure(result);
+    try { return { ok: true, value: parseConnectors(result.stdout) }; }
+    catch { return { ok: false, error: tunnelError('CLOUDFLARED_OUTPUT_UNRECOGNIZED', { stderr: result.stdout }) }; }
+  }
+
+  /** Writes the tunnel's credentials file, which runs the tunnel anywhere, to `file`. */
+  async writeCredentials(tunnel: string, file: string): Promise<Result<{ file: string }>> {
+    const result = await this.tunnel(['token', '--cred-file', file, tunnel]);
+    return result.exitCode === 0 ? { ok: true, value: { file } } : this.failure(result);
+  }
+
   async info(tunnel: string): Promise<Result<{ connectorState: 'healthy' | 'degraded' | 'disconnected' | 'unknown' }>> {
     const result = await this.tunnel(['info', '--output', 'json', tunnel]);
     if (result.exitCode !== 0) return this.failure(result);
@@ -140,6 +154,16 @@ export class CloudflaredAdapter {
       return { ok: false, error: tunnelError('CLOUDFLARED_OUTPUT_UNRECOGNIZED', { stderr: result.stdout }) };
     }
   }
+}
+
+export interface TunnelConnector { id: string; version?: string; arch?: string; runAt?: string; originIp?: string; connections: number; colos: string[]; }
+
+export function parseConnectors(json: string): TunnelConnector[] {
+  const value = JSON.parse(json) as { conns?: any[] };
+  return (Array.isArray(value.conns) ? value.conns : []).filter(item => item?.id).map(item => {
+    const conns = Array.isArray(item.conns) ? item.conns : [];
+    return { id: String(item.id), version: item.version ? String(item.version) : undefined, arch: item.arch ? String(item.arch) : undefined, runAt: item.run_at ? String(item.run_at) : undefined, originIp: conns.find((conn: any) => conn?.origin_ip)?.origin_ip, connections: conns.length, colos: [...new Set(conns.map((conn: any) => String(conn?.colo_name ?? '')).filter(Boolean))] as string[] };
+  });
 }
 
 export function runCloudflared(args: string[], timeoutMs = 120_000) {

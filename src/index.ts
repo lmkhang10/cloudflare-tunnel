@@ -55,3 +55,4 @@ export * from './core/offline-page.js';
 export * from './core/waf.js';
 export * from './core/quota.js';
 export * from './daemon/traffic-monitor.js';
+export * from './core/replica.js';

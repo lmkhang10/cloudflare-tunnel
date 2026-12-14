@@ -531,7 +531,7 @@ async function renderDetails(id){
     let html='<div class="kv"><span>Local process</span><b>'+esc(health.localProcess||'unknown')+'</b><span>Cloudflare connector</span><b>'+esc(health.cloudflareConnector||'unknown')+'</b><span>Project folder</span><code>'+esc(project.path)+'</code>'+(tunnel.name?'<span>Tunnel</span><code>'+esc(tunnel.name)+'</code>':'')+(originText?'<span>Origin options</span><span>'+esc(originText)+'</span>':'')+((tunnel.allowedEmails||[]).length?'<span>Who can open it</span><span>'+esc(tunnel.allowedEmails.join(', '))+'</span>':'')+(tunnel.kind==='named'?'<span>Offline page</span><span>'+(p.offlinePage?'On: shown when the tunnel is down':'Off <span class="hint">(Edit to turn on)</span>')+'</span><span>Cloudflare cache</span><span>'+(p.noCache?'Off for this hostname (No cache)':'Normal')+'</span>'+'<span>Protection</span><span>'+(p.waf?'WAF presets on (see Edit)':'None')+'</span>':'')+(project.logFile?'<span>Log file</span><code>'+esc(project.logFile)+'</code>':'')+'</div>';
     if(p.publicUrl){const qr=await qrFor(id,p.publicUrl);if(qr)html+='<div class="qr">'+qr+'<span class="hint">Scan to open '+esc(p.publicUrl)+' on a phone.</span></div>'}
     html+='<div class="tools">'+(p.status==='Running'?'<button type="button" class="btn secondary sm" data-action="diag" data-project="'+esc(id)+'">Collect diagnostics</button>':'')+(tunnel.kind==='named'&&tunnel.uuid?'<button type="button" class="btn secondary sm" data-action="cleanup" data-project="'+esc(id)+'" title="Removes connections Cloudflare still lists after a crash. A running connector reconnects by itself.">Clean up stale connections</button>':'')+'</div>';
-    if(tunnel.kind==='named'&&tunnel.uuid)html+=networkHtml(id);
+    if(tunnel.kind==='named'&&tunnel.uuid)html+=connectorsHtml(id)+networkHtml(id);
     if(tunnel.kind==='named'&&tunnel.hostname)html+=trafficHtml(id);
     if((project.events||[]).length)html+='<ul class="history" aria-label="Recent activity">'+project.events.slice(0,8).map(ev=>'<li><time datetime="'+esc(ev.createdAt)+'">'+esc(new Date(ev.createdAt).toLocaleString())+'</time><b>'+esc(ev.title)+'</b> '+esc(ev.message)+'</li>').join('')+'</ul>';
     if(tunnel.kind==='named')html+='<div class="setting"><div><b>Cloudflare account</b><span>Changing it creates a new tunnel in that account on the next start.</span></div><select data-project-account="'+esc(id)+'" data-current="'+esc(p.accountId||'')+'">'+accountOptions(p.accountId||'',true)+'</select></div>';
@@ -545,6 +545,15 @@ async function renderDetails(id){
 }
 /** Network routes are read from Cloudflare once each time Details opens, not on every 5-second refresh. */
 const networkCache={};
+const connectorsCache={};
+/** Connectors Cloudflare lists for the tunnel: this computer, and any replica on another machine. */
+function connectorsHtml(id){const c=connectorsCache[id];
+  if(!c){connectorsCache[id]={loading:true};api('/api/projects/'+encodeURIComponent(id)+'/connectors').then(r=>{connectorsCache[id]={list:r.connectors||[]}},e=>{connectorsCache[id]={error:e.message}}).finally(()=>{if(openDetails.has(id))renderDetails(id)});return ''}
+  if(c.loading)return '';
+  if(c.error)return '<div class="kv"><span>Connectors</span><span class="hint">Could not read them: '+esc(c.error)+'</span></div>';
+  const rows=c.list.map(x=>'<b>'+(x.here?'This computer':'Another machine')+'</b> · '+x.connections+' connection'+(x.connections===1?'':'s')+(x.colos.length?' <span class="hint">('+esc(x.colos.join(', '))+')</span>':'')+(x.here?'':' <span class="hint">'+esc([x.arch,x.version&&('cloudflared '+x.version),x.originIp].filter(Boolean).join(' · '))+'</span>'));
+  const hint=c.list.some(x=>!x.here)?'Cloudflare spreads requests over every connector.':'Keep the hostname up while this computer sleeps: run a second connector with <code>cftunnel replica</code>.';
+  return '<div class="kv"><span>Connectors</span><span>'+(rows.length?rows.join('<br>'):'<span class="hint">None running.</span>')+'<br><span class="hint">'+hint+'</span></span></div>'}
 function networkHtml(id){const n=networkCache[id];
   if(!n){networkCache[id]={loading:true};api('/api/projects/'+encodeURIComponent(id)+'/network').then(r=>{networkCache[id]={routes:(r.routes||[]).concat((r.hostnames||[]).map(h=>({network:h.hostname,comment:h.comment})))}},e=>{networkCache[id]={error:e.message}}).finally(()=>{if(openDetails.has(id))renderDetails(id)});return ''}
   if(n.loading)return '';

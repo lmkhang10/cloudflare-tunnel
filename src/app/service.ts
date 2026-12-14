@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { replicaFiles } from '../core/replica.js';
 import qrcode from 'qrcode-generator';
 import type Database from 'better-sqlite3';
 import { appPathsFor, resolveAppPaths } from './paths.js';
@@ -26,7 +27,7 @@ import { checkLocalDns, type LocalDnsResult } from '../core/local-dns.js';
 import { flushDnsCache, type DnsFlushResult } from '../providers/dns-cache.js';
 import { runtimeStatus } from '../desktop/runtime.js';
 import { CLOUDFLARED_FEATURES, normalizeAllowedEmails, normalizeOriginOptions, versionAtLeast, type OriginOptions } from '../core/origin-options.js';
-import { metricsAddress, readReady, type ReadyState } from '../providers/connector-metrics.js';
+import { metricsAddress, readConnectorId, readReady, type ReadyState } from '../providers/connector-metrics.js';
 import { runCommand } from '../providers/command-runner.js';
 import { connectCommand, isTcpOrigin } from '../core/tcp-origin.js';
 import { normalizeRouteCidr, warpExcludeOverlaps, type HostnameRoute, type NetworkRoute } from '../core/private-network.js';
@@ -502,6 +503,53 @@ export class TunnelKitService {
     const adapter = this.namedWorkflow.adapterFor?.(tunnel.accountId);
     if (!adapter?.listRoutes || !adapter.addRoute || !adapter.deleteRoute) throw new Error('Network routes are not available.');
     return { tunnel: { uuid: tunnel.uuid, accountId: tunnel.accountId }, adapter };
+  }
+
+  /** The connectors Cloudflare lists for the project's tunnel; `here` marks the one this computer runs. */
+  async connectors(projectId: string): Promise<{ connectors: any[] }> {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (tunnel?.kind !== 'named' || !tunnel.uuid) throw new Error('Only custom-domain projects have connectors in Cloudflare.');
+    const adapter = this.namedWorkflow.adapterFor?.(tunnel.accountId);
+    if (!adapter?.connectors) throw new Error('Listing connectors is not available.');
+    const result = await adapter.connectors(tunnel.uuid);
+    if (!result.ok) throw Object.assign(new Error(result.error.summary ?? result.error.title ?? 'cloudflared could not read the tunnel.'), { code: result.error.code });
+    let localId: string | undefined;
+    try { const observed = this.supervisor.status(this.store.getLatestSession(projectId).processKey); if (observed.state === 'running') localId = await readConnectorId(observed.metricsAddress); } catch { /* not running here */ }
+    return { connectors: result.value.map((connector: any) => ({ ...connector, here: connector.id === localId })) };
+  }
+
+  /**
+   * Writes what a second machine needs to run this tunnel too: config.yml, credentials.json, a Docker Compose
+   * file and a systemd unit. CLI only: credentials.json runs the tunnel, so it never leaves this computer otherwise.
+   */
+  async writeReplica(projectId: string, dir: string, options: { origin?: string; force?: boolean } = {}): Promise<any> {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (tunnel?.kind !== 'named' || !tunnel.uuid || !tunnel.hostname || !tunnel.localUrl) throw new Error('A replica runs a custom-domain tunnel. Quick Tunnels get a new address on each start and cannot have one.');
+    const origin = options.origin?.trim() || tunnel.localUrl;
+    let parsed: URL; try { parsed = new URL(origin); } catch { throw new Error(`--origin must be a URL such as http://127.0.0.1:3000, not ${origin}.`); }
+    if (!['http:', 'https:', 'ssh:', 'tcp:', 'rdp:', 'smb:'].includes(parsed.protocol)) throw new Error('--origin must start with http://, https://, ssh://, tcp://, rdp:// or smb://.');
+    const target = path.resolve(dir);
+    if (existsSync(target) && readdirSync(target).length && !options.force) throw new Error(`${target} is not empty. Pick another folder, or pass --force to overwrite the replica files in it.`);
+    const adapter = this.namedWorkflow.adapterFor?.(tunnel.accountId);
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+    const credentials = path.join(target, 'credentials.json');
+    if (tunnel.credentialsPath && existsSync(tunnel.credentialsPath)) copyFileSync(tunnel.credentialsPath, credentials);
+    else {
+      if (!adapter?.writeCredentials) throw new Error('The tunnel credentials file is missing and cannot be fetched here.');
+      const result = await adapter.writeCredentials(tunnel.uuid, credentials);
+      if (!result.ok) throw new Error(result.error.summary ?? result.error.title ?? 'cloudflared could not fetch the tunnel credentials.');
+    }
+    chmodSync(credentials, 0o600);
+    const version = adapter?.version ? await adapter.version().then((result: any) => result.ok ? result.value.version : undefined, () => undefined) : undefined;
+    const files = replicaFiles({ name: tunnel.name ?? this.store.getProject(projectId).displayName, uuid: tunnel.uuid, hostname: tunnel.hostname, origin, originOptions: tunnel.origin, cloudflaredVersion: version });
+    for (const [name, content] of Object.entries(files)) writeFileSync(path.join(target, name), content, { mode: 0o644 });
+    this.record(projectId, 'service', 'Exported replica files', `Files to run this tunnel on another machine were written to ${target}.`);
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+    const warnings = [
+      'credentials.json runs this tunnel anywhere. Copy the folder over SSH or a USB stick, never through chat or a git repository.',
+      ...(loopback ? [`The replica sends requests to ${origin} on the other machine, so the app must run there too. Pass --origin to point it somewhere else.`] : []),
+    ];
+    return { dir: target, files: [...Object.keys(files), 'credentials.json'], origin, warnings };
   }
 
   /** Removes connections Cloudflare still lists for this tunnel (for example after a crash). A running connector reconnects by itself. */

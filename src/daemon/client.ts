@@ -38,6 +38,7 @@ export function remoteService(client: DaemonClient): any {
     updateProject: (id: string, input: unknown) => client.post(`/api/projects/${encodeURIComponent(id)}/update`, input),
     deleteProject: (id: string) => project(id, 'delete'), removeLocal: (id: string) => project(id, 'remove-local'),
     updateProjectSettings: (id: string, input: unknown) => client.post(`/api/projects/${encodeURIComponent(id)}/settings`, input),
+    connectors: (id: string) => client.get(`/api/projects/${encodeURIComponent(id)}/connectors`),
     collectDiagnostics: (id: string) => project(id, 'diagnostics'), cleanupConnections: (id: string) => project(id, 'cleanup-connections'),
     close: () => undefined,
   };

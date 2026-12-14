@@ -45,6 +45,13 @@ export async function readQuickTunnelHostname(address: string | undefined, timeo
   } catch { return undefined; }
 }
 
+/** The connector id of the cloudflared behind `address` (`/diag/tunnel`, cloudflared 2024.12 and later). */
+export async function readConnectorId(address: string | undefined, timeoutMs = 800): Promise<string | undefined> {
+  if (!address) return undefined;
+  try { const { body } = await getJson(address, '/diag/tunnel', timeoutMs); return typeof body?.connectorID === 'string' ? body.connectorID : undefined; }
+  catch { return undefined; }
+}
+
 /** Polls `/ready` until connected, the deadline passes, or `stop()` says the process is gone. */
 export async function waitForReady(address: string | undefined, options: { timeoutMs?: number; intervalMs?: number; stop?: () => boolean } = {}): Promise<ReadyState> {
   const deadline = Date.now() + (options.timeoutMs ?? 15_000);

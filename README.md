@@ -200,6 +200,21 @@ This uses Cloudflare's hostname routes, which need an [API token](#the-api-token
 
 A project's routes, by range and by name, are listed in its **Details** in the dashboard and by `cftunnel network list`. Deleting the project also deletes its routes.
 
+## Keep a hostname up with a second machine
+
+A custom domain goes down when this computer sleeps. A tunnel can have several connectors, and Cloudflare sends each request to one that is up, so running the same tunnel on a machine that stays on (a server, a NAS, a Raspberry Pi) keeps the hostname working:
+
+```bash
+cftunnel replica myproject --out ./replica              # --origin URL if the app lives elsewhere
+scp -r ./replica server:~/cftunnel-replica              # then, on the server, in that folder:
+docker compose up -d                                    # or install the systemd unit, see README.txt
+cftunnel connectors myproject                           # back here: this computer and another machine
+```
+
+The folder has `config.yml` (the same hostname and origin settings as here), `compose.yaml` pinned to this computer's cloudflared version, a systemd unit, and `credentials.json`. **credentials.json runs the tunnel anywhere**: copy it over SSH or a USB stick, never through chat or a git repository; if it leaks, delete and recreate the tunnel.
+
+Requests through the replica go to the origin on that machine, `http://127.0.0.1:PORT` unless you pass `--origin`. The app must answer there too, or visitors routed through it get errors. The project's **Details** in the dashboard list its connectors and which one is this computer.
+
 ## An offline page when the tunnel is down
 
 When a custom domain's tunnel or app is down, visitors normally get a Cloudflare error page (1033 or 502). `cftunnel offline on` replaces it with your own page. It runs as a small [Cloudflare Worker](https://developers.cloudflare.com/workers/) in front of the hostname, so it also works while this computer is asleep or switched off.
@@ -346,6 +361,8 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel network list\|add\|remove [PROJECT] [CIDR\|HOSTNAME]` | Send a private network, or a private name, through a custom-domain tunnel for WARP clients |
 | `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
 | `cftunnel offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
+| `cftunnel replica [PROJECT] [--out DIR] [--origin URL]` | Write what a second machine needs to run the tunnel too (Docker Compose or systemd) |
+| `cftunnel connectors [PROJECT]` | The connectors Cloudflare sees for a tunnel: this computer and any replicas |
 | `cftunnel quota [--json]` | How much of Cloudflare's Free limits your custom domains use: WAF and Cache Rules per zone, Worker requests today |
 | `cftunnel waf set\|status\|off\|repair [PROJECT]` | Block scanners, allow only some countries, and limit login attempts with Cloudflare's WAF |
 | `cftunnel cache on\|off\|status [PROJECT]` | Stop Cloudflare caching a custom domain while you develop |
