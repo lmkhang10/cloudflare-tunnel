@@ -153,6 +153,13 @@ export class AccessManager {
   resolveAccountId(accountId?: string): string {
     const id = accountId || this.defaultAccountId() || (this.store.listAccounts().length === 1 ? this.store.listAccounts()[0].id : undefined);
     if (!id) throw new Error('Choose a Cloudflare account with --account ID (see `cftunnel account list`).');
+    const accounts = this.store.listAccounts(); const wanted = id.trim().toLowerCase();
+    const exact = accounts.find(account => account.id === id);
+    if (exact) return exact.id;
+    // Also accept the label or a unique id prefix, as shown by `cftunnel account list`.
+    const matches = accounts.filter(account => account.label.toLowerCase() === wanted || (wanted.length >= 4 && account.id.startsWith(wanted)));
+    if (matches.length === 1) return matches[0].id;
+    if (matches.length > 1) throw new Error(`"${id}" matches several accounts. Use the full id from \`cftunnel account list\`.`);
     return this.store.getAccount(id).id;
   }
 

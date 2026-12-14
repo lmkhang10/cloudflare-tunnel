@@ -30,7 +30,7 @@ export interface DoctorPorts {
     checkToken(accountId: string, token: string): Promise<string | undefined>;
     status(accountId: string, options: { remote: boolean }): Promise<{ remote?: { policyFound: boolean; lastSuccess?: string; lastFailure?: string }; remoteError?: string }>;
   };
-  offline?: { checkToken(accountId: string, token: string): Promise<string | undefined>; remoteCheck(projectId: string): Promise<{ routeFound: boolean; ownScript: boolean; script?: string }> };
+  offline?: { checkToken(accountId: string, token: string): Promise<string | undefined>; checkFeatures?(accountId: string, token: string): Promise<{ workers?: string; cache?: string; analytics?: string }>; remoteCheck(projectId: string): Promise<{ routeFound: boolean; ownScript: boolean; script?: string }>; noCacheCheck?(projectId: string): Promise<{ ruleFound: boolean; bypass: boolean }> };
   now?: () => Date;
 }
 
@@ -61,27 +61,31 @@ async function accountChecks(ports: DoctorPorts, account: SavedAccount, tunnels:
   else checks.push({ scope, name: 'Certificate', state: 'failed', detail: `cloudflared could not list tunnels: ${failure(list)}`, fix: `Sign in again with \`cftunnel account login\`, or re-import the certificate.` });
 
   const token = ports.accessToken(account.id);
-  const usesAccess = tunnels.some(tunnel => tunnel.access); const usesAlerts = Boolean(account.alerts); const usesOffline = tunnels.some(tunnel => tunnel.offline);
+  const usesAccess = tunnels.some(tunnel => tunnel.access); const usesAlerts = Boolean(account.alerts); const usesOffline = tunnels.some(tunnel => tunnel.offline); const usesCache = tunnels.some(tunnel => tunnel.noCache);
   let accessReady = false;
   if (!token) {
-    const needed = [usesAccess && 'Access', usesAlerts && 'alerts', usesOffline && 'offline pages'].filter(Boolean).join(', ').replace(/^./, char => char.toUpperCase()).replace(/, ([^,]*)$/, ' and $1');
+    const needed = [usesAccess && 'Access', usesAlerts && 'alerts', usesOffline && 'offline pages', usesCache && 'no-cache rules'].filter(Boolean).join(', ').replace(/^./, char => char.toUpperCase()).replace(/, ([^,]*)$/, ' and $1');
     checks.push(needed
       ? { scope, name: 'API token', state: 'failed', detail: `${needed} are set up, but no API token is saved, so they cannot be changed or checked.`, fix: `cftunnel account token set ${account.id}` }
       : { scope, name: 'API token', state: 'skipped', detail: 'None saved. Access, alerts, offline pages and traffic numbers need one.', fix: `cftunnel account token set ${account.id}` });
   } else {
-    const [accessReason, alertsReason, workersReason] = await Promise.all([
+    const [accessReason, alertsReason, edge] = await Promise.all([
       ports.access ? ports.access.checkToken(account.id, token).catch(errorText) : Promise.resolve('not available'),
       ports.alerts ? ports.alerts.checkToken(account.id, token).catch(errorText) : Promise.resolve('not available'),
-      ports.offline ? ports.offline.checkToken(account.id, token).catch(errorText) : Promise.resolve('not available'),
+      ports.offline?.checkFeatures ? ports.offline.checkFeatures(account.id, token).catch(error => ({ workers: errorText(error), cache: errorText(error), analytics: errorText(error) }))
+        : ports.offline ? ports.offline.checkToken(account.id, token).catch(errorText).then(workers => ({ workers, cache: 'not checked', analytics: 'not checked' }))
+        : Promise.resolve({ workers: 'not available', cache: 'not available', analytics: 'not available' }),
     ]);
+    const workersReason = edge.workers;
     accessReady = !accessReason;
     const source = ports.tokenSource(account.id) === 'env' ? ' (from CLOUDFLARE_API_TOKEN)' : '';
-    const works = [!accessReason && 'Access', !alertsReason && 'alerts', !workersReason && 'offline pages'].filter(Boolean);
-    const broken = [usesAccess && accessReason && `Access: ${accessReason}`, usesAlerts && alertsReason && `Alerts: ${alertsReason}`, usesOffline && workersReason && `Offline pages: ${workersReason}`].filter(Boolean);
+    const works = [!accessReason && 'Access', !alertsReason && 'alerts', !workersReason && 'offline pages', !edge.cache && 'no cache', !edge.analytics && 'traffic numbers'].filter(Boolean);
+    const broken = [usesAccess && accessReason && `Access: ${accessReason}`, usesAlerts && alertsReason && `Alerts: ${alertsReason}`, usesOffline && workersReason && `Offline pages: ${workersReason}`, usesCache && edge.cache && `No cache: ${edge.cache}`].filter(Boolean);
+    const missing = [accessReason && 'Access', alertsReason && 'alerts', workersReason && 'offline pages', edge.cache && 'no cache', edge.analytics && 'traffic numbers'].filter(Boolean) as string[];
     checks.push(broken.length
       ? { scope, name: 'API token', state: 'failed', detail: `The token${source} cannot manage features in use. ${broken.join(' ')}`, fix: 'Add the missing permissions to the token in the Cloudflare dashboard, or save a new one.' }
       : works.length
-        ? { scope, name: 'API token', state: 'passed', detail: `Works for ${works.join(', ').replace(/, ([^,]*)$/, ' and $1')}${source}.` }
+        ? { scope, name: 'API token', state: 'passed', detail: `Works for ${works.join(', ').replace(/, ([^,]*)$/, ' and $1')}${source}.${missing.length ? ` Not for ${missing.join(', ').replace(/, ([^,]*)$/, ' or $1')}: add those permissions to use them.` : ''}` }
         : { scope, name: 'API token', state: 'warning', detail: `The token${source} works for none of Access, alerts or offline pages. ${accessReason ?? ''}`.trim(), fix: `Save a token with the right permissions: cftunnel account token set ${account.id}` });
   }
 
@@ -162,6 +166,15 @@ async function projectChecks(ports: DoctorPorts, tunnel: SavedTunnel, observed: 
       else if (!remote.ownScript) checks.push({ scope, name: 'Offline page', state: 'warning', detail: `The route for ${tunnel.offline.hostname} now runs the Worker "${remote.script ?? 'none'}", not the offline page.`, fix: 'Review it in Cloudflare (Workers Routes), or run `cftunnel offline off` to forget the page.' });
       else checks.push({ scope, name: 'Offline page', state: 'passed', detail: `Shown when the tunnel is down. Each request counts against the Workers Free limit of 100,000 a day.` });
     } catch (error) { checks.push({ scope, name: 'Offline page', state: 'skipped', detail: `Could not read the Worker route: ${errorText(error)}` }); }
+  }
+
+  if (tunnel.noCache && ports.offline?.noCacheCheck) {
+    try {
+      const remote = await ports.offline.noCacheCheck(tunnel.projectId);
+      if (!remote.ruleFound) checks.push({ scope, name: 'No cache', state: 'failed', detail: `The Cache Rule for ${tunnel.noCache.hostname} was deleted in Cloudflare, so the hostname is cached again.`, fix: `cftunnel cache on ${id}` });
+      else if (!remote.bypass) checks.push({ scope, name: 'No cache', state: 'warning', detail: 'The Cache Rule was edited or turned off in Cloudflare, so it may no longer bypass the cache.', fix: `cftunnel cache on ${id}` });
+      else checks.push({ scope, name: 'No cache', state: 'passed', detail: `Cloudflare does not cache ${tunnel.noCache.hostname}.` });
+    } catch (error) { checks.push({ scope, name: 'No cache', state: 'skipped', detail: `Could not read Cache Rules: ${errorText(error)}` }); }
   }
 
   // An account that cannot be read already has a failed Certificate check; listing routes would only repeat it.

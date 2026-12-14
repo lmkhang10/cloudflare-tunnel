@@ -85,6 +85,9 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel offline on [PROJECT] [--title TEXT] [--message TEXT] | off | status
                               Custom domains: show your own "back soon" page instead of a Cloudflare error whenever the
                               tunnel or the app is down, even with this computer asleep. Runs as a Cloudflare Worker.
+  cftunnel cache on [PROJECT] [--no-purge] | off | status
+                              Custom domains: stop Cloudflare caching the hostname while you develop (adds one Cache Rule
+                              and purges what was cached), so CSS and JS changes show up at once
   cftunnel stats [PROJECT] [--hours 1-24] [--json]
                               Requests, visits, errors and data for a custom domain, from Cloudflare's analytics
   cftunnel doctor [PROJECT] [--deep] [--json]
@@ -107,7 +110,7 @@ Origin options (quick, create, edit):
   --allow-email LIST          Quick Tunnels only: only these emails (or *@domain) can open the URL, via a one-time PIN.
                               Needs cloudflared 2026.9.2+. Pass "" with edit to remove it.
 
-Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts offline stats connect network settings update dns
+Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts offline cache stats connect network settings update dns
 Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project PROJECT --port PORT --dry-run --yes --json --no-open --browser --foreground
 UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
@@ -394,20 +397,25 @@ async function account(sub = 'list') {
 
 /** The Access API token is read from the terminal (hidden) or stdin, never from an argument that shell history would keep. */
 async function accountToken(service: any, action: string, accountId?: string) {
-  if (action === 'status') return print(service.accessTokenStatus(accountId));
+  if (action === 'status') return printTokenFeatures(flag('--offline') ? service.accessTokenStatus(accountId) : await service.checkAccountToken(accountId));
   if (action === 'clear') { const removed = service.clearAccessToken(accountId ?? ''); return console.log(removed ? 'Removed the saved Access API token.' : 'No Access API token was saved for this account.'); }
   if (action !== 'set') throw new Error('Usage: cftunnel account token set|status|clear [ACCOUNT]');
-  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\n  Offline page: Workers Scripts → Edit (account), Workers Routes → Edit and Zone → Read (zone)\n  Traffic numbers: Zone → Read and Analytics → Read (zone)\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
+  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\n  Offline page: Workers Scripts → Edit (account), Workers Routes → Edit and Zone → Read (zone)\n  Traffic numbers: Zone → Read and Analytics → Read (zone)\n  No cache: Cache Rules → Edit and Zone → Read, optionally Cache Purge → Purge (zone)\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
   const token = await readSecret('API token: ');
   if (!token) throw new Error('No token was entered.');
   const saved = await service.saveAccountToken(accountId ?? '', token);
   console.log(`Saved the API token for ${saved.label}.`);
-  console.log(`  Access: ${saved.access === 'ready' ? 'ready' : `not available. ${saved.access}`}`);
-  console.log(`  Alerts: ${saved.alerts === 'ready' ? 'ready' : `not available. ${saved.alerts}`}`);
-  console.log(`  Offline page (Workers): ${saved.workers === 'ready' ? 'ready' : `not available. ${saved.workers}`}`);
-  console.log('  Traffic numbers: checked when you first run `cftunnel stats` (needs Analytics → Read).');
+  printTokenFeatures(saved);
   const status = service.accessTokenStatus(accountId);
   if (status.source === 'env') console.log('Note: CLOUDFLARE_API_TOKEN is set in this shell and takes precedence over the saved token.');
+}
+
+function printTokenFeatures(result: any) {
+  if (flag('--json') || !('access' in result)) return print(result);
+  if (result.source) console.log(`API token for ${result.label}: ${result.source === 'env' ? 'from CLOUDFLARE_API_TOKEN' : 'saved on this computer'}`);
+  const line = (name: string, value: string) => console.log(`  ${value === 'ready' ? '✓' : '✗'} ${name}${value === 'ready' ? '' : `: ${value}`}`);
+  line('Access', result.access); line('Alerts', result.alerts); line('Offline page (Workers)', result.workers); line('No cache (Cache Rules)', result.cache); line('Traffic numbers (Analytics)', result.analytics);
+  console.log('  Checked by reading only. Turning a feature on is the first time edit permissions are used: the offline page needs\n  Workers Scripts → Edit and Workers Routes → Edit, no cache needs Cache Rules → Edit.');
 }
 
 async function readSecret(prompt: string): Promise<string> {
@@ -560,6 +568,30 @@ async function offlineCommand(sub = 'status') {
     for (const warning of result.warnings ?? []) console.error(`Note: ${warning}`);
     if (flag('--json')) return print(result);
     console.log(`${before.enabled ? 'Updated' : 'Turned on'} the offline page for ${result.hostname}: "${result.title}".`);
+  } finally { service.close(); }
+}
+
+/** `cftunnel cache on|off|status [PROJECT]`: a Cache Rule that bypasses Cloudflare's cache for the hostname. */
+async function cacheCommand(sub = 'status') {
+  if (!['status', 'on', 'off'].includes(sub)) throw new Error(`Unknown cache command "${sub}". Use status, on, or off.`);
+  const service = localService();
+  try {
+    const [reference] = positionals(2);
+    const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
+    if (sub === 'status') {
+      const status = service.noCacheStatus(projectId);
+      if (flag('--json')) return print(status);
+      if (status.enabled) return console.log(`Cloudflare does not cache ${status.hostname} (since ${status.createdAt?.slice(0, 10)}). Turn caching back on with \`cftunnel cache off\`.`);
+      return console.log(status.available ? `Cloudflare caches ${status.hostname} normally. Turn it off while developing with \`cftunnel cache on\`.` : status.reason);
+    }
+    if (sub === 'off') {
+      const result = await service.disableNoCache(projectId);
+      return console.log(result.removed ? `Removed the no-cache rule; Cloudflare caches ${result.hostname} normally again.` : 'This project has no no-cache rule.');
+    }
+    const result = await service.enableNoCache(projectId, { purge: !flag('--no-purge') });
+    for (const warning of result.warnings ?? []) console.error(`Note: ${warning}`);
+    if (flag('--json')) return print(result);
+    console.log(`Cloudflare no longer caches ${result.hostname}.`);
   } finally { service.close(); }
 }
 
@@ -742,6 +774,7 @@ async function main() {
   if (command === 'alerts') return alertsCommand(args[1]);
   if (command === 'offline') return offlineCommand(args[1]);
   if (command === 'stats') return statsCommand();
+  if (command === 'cache') return cacheCommand(args[1]);
   if (command === 'connect') return connectHostCommand();
   if (command === 'network') return networkCommand(args[1]);
   if (command === 'update') return update();

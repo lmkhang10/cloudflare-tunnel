@@ -221,3 +221,12 @@ test('the service records Access changes and lists the project as protected', as
   assert.match(h.store.listEvents({ projectId: h.project.id })[0].message, /app\.example\.com now requires sign-in by a@x\.com/);
   await h.dispose();
 });
+
+test('accounts can be named by id, unique id prefix or label', async () => {
+  const h = await harness();
+  assert.equal(h.access.resolveAccountId(h.account.id), h.account.id);
+  assert.equal(h.access.resolveAccountId('WORK'), h.account.id);
+  assert.equal(h.access.resolveAccountId(h.account.id.slice(0, 8)), h.account.id);
+  assert.throws(() => h.access.resolveAccountId('nope'), /not found/);
+  await h.dispose();
+});

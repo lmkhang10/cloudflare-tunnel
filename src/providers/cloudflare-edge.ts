@@ -3,10 +3,14 @@ const API = 'https://api.cloudflare.com/client/v4';
 export interface WorkerRoute { id: string; pattern: string; script?: string; }
 export interface TrafficGroup { count: number; status?: number; hour?: string; }
 export interface TrafficTotals { requests: number; visits: number; bytes: number; }
+export interface CacheRule { id: string; description: string; expression: string; action: string; cache?: boolean; enabled: boolean; }
+export interface CacheRuleset { id: string; rules: CacheRule[]; }
+
+const CACHE_PHASE = 'http_request_cache_settings';
 
 export class EdgeApiError extends Error {
   constructor(message: string, readonly status: number, readonly codes: number[] = []) { super(message); }
-  get forbidden(): boolean { return this.status === 403 || this.codes.includes(10000); }
+  get forbidden(): boolean { return this.status === 401 || this.status === 403 || this.codes.includes(10000) || this.codes.includes(9109); }
 }
 
 /**
@@ -64,6 +68,48 @@ export class CloudflareEdgeClient {
     catch (error) { if (!(error instanceof EdgeApiError && error.status === 404)) throw error; }
   }
 
+  /** The zone's Cache Rules (the `http_request_cache_settings` entry point), or undefined when it has none yet. */
+  async cacheRuleset(zoneId: string): Promise<CacheRuleset | undefined> {
+    try { return cacheRuleset(await this.rest('GET', `/zones/${encodeURIComponent(zoneId)}/rulesets/phases/${CACHE_PHASE}/entrypoint`)); }
+    catch (error) { if (error instanceof EdgeApiError && error.status === 404) return undefined; throw this.cacheError(error); }
+  }
+
+  /**
+   * Adds one rule and leaves every other Cache Rule alone: it appends to the existing entry point, or creates the
+   * entry point when the zone has none. Never replaces the whole rule list.
+   */
+  async addCacheRule(zoneId: string, rule: { description: string; expression: string; cache: boolean }, existing?: CacheRuleset): Promise<{ rulesetId: string; ruleId: string }> {
+    const body = { action: 'set_cache_settings', action_parameters: { cache: rule.cache }, expression: rule.expression, description: rule.description, enabled: true };
+    try {
+      const result = cacheRuleset(existing
+        ? await this.rest('POST', `/zones/${encodeURIComponent(zoneId)}/rulesets/${encodeURIComponent(existing.id)}/rules`, body)
+        : await this.rest('POST', `/zones/${encodeURIComponent(zoneId)}/rulesets`, { name: 'default', kind: 'zone', phase: CACHE_PHASE, rules: [body] }));
+      const added = [...result.rules].reverse().find(item => item.description === rule.description && item.expression === rule.expression);
+      if (!added) throw new EdgeApiError('Cloudflare did not return the new cache rule.', 200);
+      return { rulesetId: result.id, ruleId: added.id };
+    } catch (error) { throw this.cacheError(error); }
+  }
+
+  async deleteCacheRule(zoneId: string, rulesetId: string, ruleId: string): Promise<void> {
+    try { await this.rest('DELETE', `/zones/${encodeURIComponent(zoneId)}/rulesets/${encodeURIComponent(rulesetId)}/rules/${encodeURIComponent(ruleId)}`); }
+    catch (error) { if (!(error instanceof EdgeApiError && error.status === 404)) throw this.cacheError(error); }
+  }
+
+  /** Drops everything Cloudflare cached for these hostnames. Needs the Cache Purge permission. */
+  async purgeHosts(zoneId: string, hosts: string[]): Promise<void> {
+    try { await this.rest('POST', `/zones/${encodeURIComponent(zoneId)}/purge_cache`, { hosts }); }
+    catch (error) {
+      if (error instanceof EdgeApiError && error.forbidden) throw new EdgeApiError('The API token cannot purge the cache. Add the zone permission Cache Purge → Purge to clear files Cloudflare already cached.', 403);
+      throw error;
+    }
+  }
+
+  private cacheError(error: unknown): unknown {
+    return error instanceof EdgeApiError && error.forbidden
+      ? new EdgeApiError('The API token cannot manage Cache Rules. Edit the token and add the zone permissions Cache Rules → Edit and Zone → Read.', error.status, error.codes)
+      : error;
+  }
+
   /** Requests to one hostname between `since` and `until`: totals, counts by status code and counts by hour. */
   async traffic(zoneId: string, hostname: string, since: Date, until: Date): Promise<{ totals: TrafficTotals; byStatus: TrafficGroup[]; byHour: TrafficGroup[] }> {
     const query = `query TunnelTraffic($zoneTag: string, $host: string, $since: Time, $until: Time) {
@@ -115,4 +161,16 @@ export class CloudflareEdgeClient {
     const forbidden = response.status === 403 || codes.includes(10000);
     throw new EdgeApiError(forbidden ? `The API token cannot do this (${detail}). The offline page needs Workers Scripts → Edit (account), plus Workers Routes → Edit and Zone → Read on the zone.` : detail, response.status, codes);
   }
+}
+
+function cacheRuleset(result: unknown): CacheRuleset {
+  const value = result as any;
+  if (!value?.id) throw new EdgeApiError('Cloudflare did not return the Cache Rules ruleset.', 200);
+  return {
+    id: String(value.id),
+    rules: (Array.isArray(value.rules) ? value.rules : []).map((rule: any) => ({
+      id: String(rule.id), description: String(rule.description ?? ''), expression: String(rule.expression ?? ''), action: String(rule.action ?? ''),
+      cache: typeof rule.action_parameters?.cache === 'boolean' ? rule.action_parameters.cache : undefined, enabled: rule.enabled !== false,
+    })),
+  };
 }

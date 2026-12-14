@@ -20,8 +20,11 @@ export interface SavedTunnel {
   access?: TunnelAccess;
   /** Custom domain only: the offline-page Worker and route this app created for the hostname. Ids and page text only. */
   offline?: TunnelOffline;
+  /** Custom domain only: the Cache Rule this app added so Cloudflare never caches the hostname. Ids only. */
+  noCache?: TunnelNoCache;
 }
 export interface TunnelAccess { appId: string; hostname: string; emails: string[]; clients: string[]; }
+export interface TunnelNoCache { zoneId: string; rulesetId: string; ruleId: string; hostname: string; createdAt: string; }
 export interface TunnelOffline { script: string; routeId: string; zoneId: string; hostname: string; title: string; message: string; createdAt: string; }
 export interface SavedEvent { id: string; projectId?: string; severity: string; type: string; title: string; message: string; createdAt: string; }
 export interface SavedAccount { id: string; label: string; accountTag?: string; certPath: string; source: 'login' | 'import'; status: string; lastVerifiedAt?: string; createdAt: string; updatedAt: string; alerts?: AccountAlerts; }
@@ -33,8 +36,8 @@ const projectColumns = 'id, display_name, path, profile, auto_start, created_at,
 function projectRow(row: any): SavedProject { return { id: row.id, displayName: row.display_name, path: row.path, profile: row.profile, autoStart: Boolean(row.auto_start), createdAt: row.created_at, updatedAt: row.updated_at }; }
 function parseJson<T>(value: unknown): T | undefined { if (typeof value !== 'string' || !value) return undefined; try { return JSON.parse(value) as T; } catch { return undefined; } }
 function tunnelRow(row: any): SavedTunnel {
-  const origin = parseJson<OriginOptions>(row.origin_json); const allowedEmails = parseJson<string[]>(row.allowed_emails_json); const access = parseJson<TunnelAccess>(row.access_json); const offline = parseJson<TunnelOffline>(row.offline_json);
-  return { id: row.id, projectId: row.project_id, kind: row.kind, name: row.name ?? undefined, uuid: row.uuid ?? undefined, hostname: row.hostname ?? undefined, localUrl: row.local_url ?? undefined, configPath: row.config_path ?? undefined, credentialsPath: row.credentials_path ?? undefined, accountId: row.account_id ?? undefined, origin: origin && Object.keys(origin).length ? origin : undefined, allowedEmails: allowedEmails?.length ? allowedEmails : undefined, routedHostname: row.routed_hostname ?? undefined, access: access?.appId ? access : undefined, offline: offline?.routeId ? offline : undefined };
+  const origin = parseJson<OriginOptions>(row.origin_json); const allowedEmails = parseJson<string[]>(row.allowed_emails_json); const access = parseJson<TunnelAccess>(row.access_json); const offline = parseJson<TunnelOffline>(row.offline_json); const noCache = parseJson<TunnelNoCache>(row.cache_json);
+  return { id: row.id, projectId: row.project_id, kind: row.kind, name: row.name ?? undefined, uuid: row.uuid ?? undefined, hostname: row.hostname ?? undefined, localUrl: row.local_url ?? undefined, configPath: row.config_path ?? undefined, credentialsPath: row.credentials_path ?? undefined, accountId: row.account_id ?? undefined, origin: origin && Object.keys(origin).length ? origin : undefined, allowedEmails: allowedEmails?.length ? allowedEmails : undefined, routedHostname: row.routed_hostname ?? undefined, access: access?.appId ? access : undefined, offline: offline?.routeId ? offline : undefined, noCache: noCache?.ruleId ? noCache : undefined };
 }
 function accountRow(row: any): SavedAccount { const alerts = parseJson<AccountAlerts>(row.alerts_json); return { id: row.id, label: row.label, accountTag: row.account_tag ?? undefined, certPath: row.cert_path, source: row.source, status: row.status, lastVerifiedAt: row.last_verified_at ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at, alerts: alerts?.policyId ? alerts : undefined }; }
 
@@ -85,19 +88,20 @@ export class StateStore {
   }
 
   saveTunnel(input: Omit<SavedTunnel, 'id'>): SavedTunnel {
-    const existing = this.db.prepare('SELECT id, access_json, offline_json FROM tunnels WHERE project_id=? ORDER BY updated_at DESC LIMIT 1').get(input.projectId) as { id: string; access_json: string | null; offline_json: string | null } | undefined;
+    const existing = this.db.prepare('SELECT id, access_json, offline_json, cache_json FROM tunnels WHERE project_id=? ORDER BY updated_at DESC LIMIT 1').get(input.projectId) as { id: string; access_json: string | null; offline_json: string | null; cache_json: string | null } | undefined;
     const id = existing?.id ?? crypto.randomUUID(); const now = new Date().toISOString();
     const origin = input.origin && Object.keys(input.origin).length ? JSON.stringify(input.origin) : null;
     const allowedEmails = input.allowedEmails?.length ? JSON.stringify(input.allowedEmails) : null;
     // Workflows rebuild the row without knowing about Access; keep the saved application unless the caller sets it.
     const access = 'access' in input ? (input.access?.appId ? JSON.stringify(input.access) : null) : existing?.access_json ?? null;
     const offline = 'offline' in input ? (input.offline?.routeId ? JSON.stringify(input.offline) : null) : existing?.offline_json ?? null;
-    this.db.prepare(`INSERT INTO tunnels(id, project_id, kind, name, uuid, hostname, local_url, config_path, credentials_path, account_id, origin_json, allowed_emails_json, routed_hostname, access_json, offline_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const noCache = 'noCache' in input ? (input.noCache?.ruleId ? JSON.stringify(input.noCache) : null) : existing?.cache_json ?? null;
+    this.db.prepare(`INSERT INTO tunnels(id, project_id, kind, name, uuid, hostname, local_url, config_path, credentials_path, account_id, origin_json, allowed_emails_json, routed_hostname, access_json, offline_json, cache_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, name=excluded.name, uuid=excluded.uuid, hostname=excluded.hostname,
       local_url=excluded.local_url, config_path=excluded.config_path, credentials_path=excluded.credentials_path, account_id=excluded.account_id,
-      origin_json=excluded.origin_json, allowed_emails_json=excluded.allowed_emails_json, routed_hostname=excluded.routed_hostname, access_json=excluded.access_json, offline_json=excluded.offline_json, updated_at=excluded.updated_at`)
-      .run(id, input.projectId, input.kind, input.name ?? null, input.uuid ?? null, input.hostname ?? null, input.localUrl ?? null, input.configPath ?? null, input.credentialsPath ?? null, input.accountId ?? null, origin, allowedEmails, input.routedHostname ?? null, access, offline, now, now);
+      origin_json=excluded.origin_json, allowed_emails_json=excluded.allowed_emails_json, routed_hostname=excluded.routed_hostname, access_json=excluded.access_json, offline_json=excluded.offline_json, cache_json=excluded.cache_json, updated_at=excluded.updated_at`)
+      .run(id, input.projectId, input.kind, input.name ?? null, input.uuid ?? null, input.hostname ?? null, input.localUrl ?? null, input.configPath ?? null, input.credentialsPath ?? null, input.accountId ?? null, origin, allowedEmails, input.routedHostname ?? null, access, offline, noCache, now, now);
     return { id, ...input };
   }
 
@@ -107,6 +111,8 @@ export class StateStore {
   }
 
   listTunnels(): SavedTunnel[] { return (this.db.prepare('SELECT * FROM tunnels ORDER BY updated_at DESC').all() as any[]).map(tunnelRow); }
+
+  setTunnelNoCache(tunnelId: string, noCache: TunnelNoCache | undefined): void { this.db.prepare('UPDATE tunnels SET cache_json=? WHERE id=?').run(noCache?.ruleId ? JSON.stringify(noCache) : null, tunnelId); }
 
   setTunnelOffline(tunnelId: string, offline: TunnelOffline | undefined): void { this.db.prepare('UPDATE tunnels SET offline_json=? WHERE id=?').run(offline?.routeId ? JSON.stringify(offline) : null, tunnelId); }
 

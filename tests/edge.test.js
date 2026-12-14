@@ -11,9 +11,9 @@ import {
 const TOKEN = 'E'.repeat(40); const ACCOUNT_TAG = 'b'.repeat(32); const ZONE = 'z'.repeat(32);
 
 /** An in-memory Cloudflare: zones, Worker scripts, Worker routes and the GraphQL endpoint. */
-function fakeCloudflare({ routes = [], graphql } = {}) {
-  const state = { scripts: new Map(), routes: [...routes], calls: [], graphqlBodies: [] };
-  let nextRoute = 1;
+function fakeCloudflare({ routes = [], graphql, cacheRules, purge = true } = {}) {
+  const state = { scripts: new Map(), routes: [...routes], calls: [], graphqlBodies: [], cache: cacheRules ? { id: 'rs1', rules: [...cacheRules] } : undefined, purged: [] };
+  let nextRoute = 1; let nextRule = 1;
   const ok = result => new Response(JSON.stringify({ success: true, result }), { status: 200 });
   const fail = (status, message, code = 0) => new Response(JSON.stringify({ success: false, errors: [{ code, message }] }), { status });
   state.fetch = async (url, init = {}) => {
@@ -35,6 +35,17 @@ function fakeCloudflare({ routes = [], graphql } = {}) {
     if (api === `/zones/${ZONE}/workers/routes` && method === 'POST') { const body = JSON.parse(init.body); const route = { id: `r${nextRoute++}`, ...body }; state.routes.push(route); return ok(route); }
     const route = api.match(new RegExp(`^/zones/${ZONE}/workers/routes/([^/]+)$`));
     if (route && method === 'DELETE') { const before = state.routes.length; state.routes = state.routes.filter(item => item.id !== route[1]); return before === state.routes.length ? fail(404, 'not found') : ok({ id: route[1] }); }
+    const entry = `/zones/${ZONE}/rulesets/phases/http_request_cache_settings/entrypoint`;
+    if (api === entry && method === 'GET') return state.cache ? ok(state.cache) : fail(404, 'Could not find entrypoint ruleset in the http_request_cache_settings phase');
+    if (api === `/zones/${ZONE}/rulesets` && method === 'POST') {
+      const body = JSON.parse(init.body); assert.equal(body.phase, 'http_request_cache_settings'); assert.ok(!state.cache, 'creates the entry point only when missing');
+      state.cache = { id: 'rs-new', rules: body.rules.map(rule => ({ id: `rule${nextRule++}`, ...rule })) }; return ok(state.cache);
+    }
+    const ruleAdd = api.match(new RegExp(`^/zones/${ZONE}/rulesets/([^/]+)/rules$`));
+    if (ruleAdd && method === 'POST') { state.cache.rules.push({ id: `rule${nextRule++}`, ...JSON.parse(init.body) }); return ok(state.cache); }
+    const ruleOne = api.match(new RegExp(`^/zones/${ZONE}/rulesets/([^/]+)/rules/([^/]+)$`));
+    if (ruleOne && method === 'DELETE') { const before = state.cache?.rules.length; if (state.cache) state.cache.rules = state.cache.rules.filter(rule => rule.id !== ruleOne[2]); return before === state.cache?.rules.length ? fail(404, 'not found') : ok(state.cache); }
+    if (api === `/zones/${ZONE}/purge_cache` && method === 'POST') { if (!purge) return fail(403, 'Unauthorized to access requested resource', 10000); state.purged.push(JSON.parse(init.body)); return ok({ id: ZONE }); }
     return fail(404, `unexpected ${method} ${api}`);
   };
   return state;
@@ -220,4 +231,116 @@ test('the dashboard routes offline and traffic calls, and text fields pass the s
     const off = await post(`/api/projects/${h.project.id}/offline/off`, {});
     assert.equal(off.body.removed, true);
   } finally { server.close(); await h.dispose(); }
+});
+
+const OTHER_RULE = { id: 'keep', description: 'cache images', expression: '(http.request.uri.path.extension eq "png")', action: 'set_cache_settings', action_parameters: { cache: true }, enabled: true };
+
+test('no cache appends one bypass rule, purges the hostname, and leaves other rules alone', async () => {
+  const h = await harness({ cloudflare: fakeCloudflare({ cacheRules: [OTHER_RULE] }) });
+  assert.equal(h.edge.noCacheStatus(h.project.id).enabled, false);
+  const on = await h.edge.enableNoCache(h.project.id);
+  assert.equal(on.enabled, true);
+  assert.deepEqual(h.cloudflare.cache.rules.map(rule => [rule.id, rule.expression, rule.action_parameters]), [
+    ['keep', OTHER_RULE.expression, { cache: true }], ['rule1', '(http.host eq "app.example.com")', { cache: false }],
+  ]);
+  assert.equal(h.cloudflare.cache.rules[1].description, 'cftunnel: no cache for app.example.com');
+  assert.deepEqual(h.cloudflare.purged, [{ hosts: ['app.example.com'] }]);
+  assert.ok(!h.cloudflare.calls.some(call => call.startsWith('PUT ')), 'never replaces the whole rule list');
+  assert.deepEqual(await h.edge.noCacheCheck(h.project.id), { ruleFound: true, bypass: true });
+
+  // Running it again keeps the same rule.
+  await h.edge.enableNoCache(h.project.id, { purge: false });
+  assert.equal(h.cloudflare.cache.rules.length, 2); assert.equal(h.cloudflare.purged.length, 1);
+
+  // Workflows rewrite the tunnel row; the rule must survive that.
+  const { id, noCache, ...rest } = h.store.getTunnelForProject(h.project.id); h.store.saveTunnel(rest);
+  assert.equal(h.store.getTunnelForProject(h.project.id).noCache?.ruleId, 'rule1');
+
+  const off = await h.edge.disableNoCache(h.project.id);
+  assert.equal(off.removed, true); assert.deepEqual(h.cloudflare.cache.rules.map(rule => rule.id), ['keep']);
+  await h.dispose();
+});
+
+test('no cache creates the entry point when the zone has none, and survives a token without Cache Purge', async () => {
+  const h = await harness({ cloudflare: fakeCloudflare({ purge: false }) });
+  const on = await h.edge.enableNoCache(h.project.id);
+  assert.equal(h.cloudflare.cache.id, 'rs-new'); assert.equal(h.cloudflare.cache.rules.length, 1);
+  assert.ok(on.warnings.some(item => /Cache Purge/.test(item)));
+  assert.equal(h.store.getTunnelForProject(h.project.id).noCache.rulesetId, 'rs-new');
+  await h.dispose();
+});
+
+test('no cache repairs a rule edited in Cloudflare, follows the hostname and is removed with the project', async () => {
+  const h = await harness({ cloudflare: fakeCloudflare({ cacheRules: [OTHER_RULE] }) });
+  await h.edge.enableNoCache(h.project.id);
+  h.cloudflare.cache.rules[1].action_parameters = { cache: true };
+  assert.deepEqual(await h.edge.noCacheCheck(h.project.id), { ruleFound: true, bypass: false });
+  await h.edge.enableNoCache(h.project.id);
+  assert.deepEqual(h.cloudflare.cache.rules.map(rule => [rule.id, rule.action_parameters.cache]), [['keep', true], ['rule2', false]]);
+
+  const { id, ...rest } = h.store.getTunnelForProject(h.project.id);
+  h.store.saveTunnel({ ...rest, hostname: 'shop.example.com' });
+  assert.equal(await h.edge.followHostname(h.project.id), undefined);
+  assert.deepEqual(h.cloudflare.cache.rules.map(rule => rule.expression), [OTHER_RULE.expression, '(http.host eq "shop.example.com")']);
+  assert.equal(await h.edge.removeForProject(h.project.id), undefined);
+  assert.deepEqual(h.cloudflare.cache.rules.map(rule => rule.id), ['keep']);
+  await h.dispose();
+});
+
+test('no cache explains the Free plan rule limit and refuses TCP projects', async () => {
+  const full = Array.from({ length: 10 }, (_, i) => ({ ...OTHER_RULE, id: `r${i}` }));
+  const cloudflare = fakeCloudflare({ cacheRules: full });
+  const original = cloudflare.fetch;
+  cloudflare.fetch = async (url, init = {}) => /\/rules$/.test(new URL(url).pathname) && init.method === 'POST'
+    ? new Response(JSON.stringify({ success: false, errors: [{ code: 20217, message: 'exceeded maximum number of rules in the phase' }] }), { status: 400 })
+    : original(url, init);
+  const h = await harness({ cloudflare });
+  await assert.rejects(h.edge.enableNoCache(h.project.id), /already has 10 Cache Rules; the Free plan allows 10/);
+  assert.equal(h.store.getTunnelForProject(h.project.id).noCache, undefined);
+  await h.dispose();
+
+  const tcp = await harness({ localUrl: 'tcp://127.0.0.1:5432' });
+  await assert.rejects(tcp.edge.enableNoCache(tcp.project.id), /No cache is for websites/);
+  await tcp.dispose();
+});
+
+test('doctor and the dashboard API cover the no-cache rule', async () => {
+  const h = await harness({ cloudflare: fakeCloudflare({ cacheRules: [OTHER_RULE] }) });
+  await h.edge.enableNoCache(h.project.id);
+  const base = {
+    store: h.store, listTunnels: async () => ({ ok: true, value: [{ uuid: '55555555-5555-4555-8555-555555555555', connections: 1 }] }), listRoutes: async () => ({ ok: true, value: [] }),
+    dnsRecord: async () => ({ state: 'ok' }), originCheck: async () => ({ reachable: true }), isRunning: () => true, tokenSource: () => 'file', accessToken: () => TOKEN,
+    offline: { checkToken: async () => undefined, remoteCheck: id => h.edge.remoteCheck(id), noCacheCheck: id => h.edge.noCacheCheck(id) },
+  };
+  assert.equal((await deepChecks(base)).find(check => check.name === 'No cache').state, 'passed');
+  h.cloudflare.cache.rules.pop();
+  const missing = (await deepChecks(base)).find(check => check.name === 'No cache');
+  assert.equal(missing.state, 'failed'); assert.match(missing.fix, /cftunnel cache on/);
+
+  const service = new TunnelKitService({ store: h.store, supervisor: { status: () => ({ state: 'stopped' }) }, quickWorkflow: {}, namedWorkflow: {}, cloudflare: {}, accounts: h.accounts, edge: h.edge });
+  service.record = () => undefined;
+  const server = createServer({ service, sessionToken: 'tok' });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/api/projects/${h.project.id}/no-cache`;
+  const post = (path, body) => fetch(url + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-confirmation-token': 'tok' }, body: JSON.stringify(body) }).then(r => r.json());
+  try {
+    assert.equal((await post('', { purge: false })).enabled, true);
+    assert.equal((await (await fetch(url)).json()).enabled, true);
+    assert.equal((await post('/off', {})).removed, true);
+    assert.deepEqual(h.cloudflare.cache.rules.map(rule => rule.id), ['keep']);
+  } finally { server.close(); await h.dispose(); }
+});
+
+test('checkFeatures probes Workers, Cache Rules and Analytics, and reports each missing permission', async () => {
+  const cloudflare = fakeCloudflare({ cacheRules: [OTHER_RULE] });
+  const original = cloudflare.fetch;
+  cloudflare.fetch = async (url, init = {}) => /\/rulesets\//.test(new URL(url).pathname)
+    ? new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'Authentication error' }] }), { status: 403 })
+    : original(url, init);
+  const h = await harness({ cloudflare });
+  const result = await h.edge.checkFeatures(h.account.id, TOKEN);
+  assert.equal(result.workers, undefined); assert.equal(result.analytics, undefined);
+  assert.match(result.cache, /Cache Rules → Edit/);
+  assert.deepEqual(cloudflare.calls.filter(call => !call.startsWith('GET ') && !call.endsWith('/graphql')), [], 'read only');
+  await h.dispose();
 });

@@ -120,7 +120,7 @@ A browser window opens for the Access login. Scripts can use a service token ins
 | API token works for Access, alerts and offline pages when they are in use | DNS record is a proxied CNAME to this tunnel; hostnames Universal SSL does not cover |
 | Telegram alert still exists and its last delivery | Local app (HTTP or TCP) answers |
 | Service tokens in use that expired, expire within 30 days, or were deleted | Access app still exists and One-time PIN is on for email rules |
-| | Offline page route still exists and still runs the offline Worker |
+| | Offline page route still exists and still runs the offline Worker; the no-cache rule still exists and still bypasses the cache |
 | | Network routes and WARP Split Tunnels |
 
 ## Reach a whole private network with WARP
@@ -158,6 +158,18 @@ cftunnel offline off myapp
 The dashboard's **Edit** drawer has the same switch and text. cftunnel creates one Worker (`cftunnel-offline-<hostname>`) and one route (`<hostname>/*`) per project, moves them when the hostname changes, and deletes them with the project. It never takes over a route that already exists for the hostname.
 
 **Free plan limit:** every request to the hostname runs through the Worker, and Workers Free allows 100,000 requests a day per account. Past that, Cloudflare shows error 1027 until midnight UTC, unless you set the route to **Fail open** in the Cloudflare dashboard (Workers Routes), which then skips the Worker instead. Leave the offline page off for busy hostnames.
+
+## Turn off Cloudflare's cache while developing
+
+Cloudflare caches static files such as CSS, JS and images, so a change you just made may not show up on the custom domain. `cftunnel cache on` adds one [Cache Rule](https://developers.cloudflare.com/cache/how-to/cache-rules/) that bypasses the cache for the project's hostname only, then purges what Cloudflare already cached for it.
+
+```bash
+cftunnel cache on myapp          # --no-purge skips clearing what is already cached
+cftunnel cache status myapp
+cftunnel cache off myapp         # cache the hostname normally again
+```
+
+The token needs the zone permissions **Cache Rules → Edit** and **Zone → Read**; **Cache Purge → Purge** is optional and only used to clear old files. The rule is added after the zone's existing Cache Rules, which are never changed or replaced. It is named `cftunnel: no cache for <hostname>`, follows the hostname when you change it, and is removed with the project. Free zones allow 10 Cache Rules in total. Browsers keep their own copies, so a hard reload may still be needed. The dashboard's **Edit** drawer has the same switch.
 
 ## Traffic numbers
 
@@ -205,6 +217,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel network list\|add\|remove [PROJECT] [CIDR]` | Send a private network through a custom-domain tunnel for WARP clients |
 | `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
 | `cftunnel offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
+| `cftunnel cache on\|off\|status [PROJECT]` | Stop Cloudflare caching a custom domain while you develop |
 | `cftunnel stats [PROJECT] [--hours N]` | Requests, visits, errors and data for a custom domain over the last 1 to 24 hours |
 | `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |

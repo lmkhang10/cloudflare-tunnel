@@ -80,6 +80,8 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (accessView) return handle(res, async () => call('accessStatus', id(accessView[1])));
       const offlineView = url.pathname.match(/^\/api\/projects\/([^/]+)\/offline$/);
       if (offlineView) return handle(res, async () => call('offlineStatus', id(offlineView[1])));
+      const cacheView = url.pathname.match(/^\/api\/projects\/([^/]+)\/no-cache$/);
+      if (cacheView) return handle(res, async () => call('noCacheStatus', id(cacheView[1])));
       const traffic = url.pathname.match(/^\/api\/projects\/([^/]+)\/traffic$/);
       if (traffic) return handle(res, () => call('projectTraffic', id(traffic[1]), Number(url.searchParams.get('hours') ?? 24)));
       const alertsView = url.pathname.match(/^\/api\/accounts\/([^/]+)\/alerts$/);
@@ -127,6 +129,8 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (access) return handle(res, () => access[2] ? call('unprotectProject', id(access[1])) : call('protectProject', id(access[1]), { emails: body.emails, clients: body.clients }));
       const offline = url.pathname.match(/^\/api\/projects\/([^/]+)\/offline(\/off)?$/);
       if (offline) return handle(res, () => offline[2] ? call('disableOfflinePage', id(offline[1])) : call('enableOfflinePage', id(offline[1]), { title: body.title, message: body.message }));
+      const noCache = url.pathname.match(/^\/api\/projects\/([^/]+)\/no-cache(\/off)?$/);
+      if (noCache) return handle(res, () => noCache[2] ? call('disableNoCache', id(noCache[1])) : call('enableNoCache', id(noCache[1]), { purge: body.purge !== false }));
       // Setting alerts up needs the Telegram bot token, so only turning them off is routed here.
       const alertsOff = url.pathname.match(/^\/api\/accounts\/([^/]+)\/alerts\/off$/);
       if (alertsOff) return handle(res, () => call('disableAlerts', id(alertsOff[1])));

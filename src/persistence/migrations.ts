@@ -122,4 +122,9 @@ export const migrations: Migration[] = [{
   sql: `
     ALTER TABLE tunnels ADD COLUMN offline_json TEXT;
   `,
+}, {
+  version: 7,
+  sql: `
+    ALTER TABLE tunnels ADD COLUMN cache_json TEXT;
+  `,
 }];
