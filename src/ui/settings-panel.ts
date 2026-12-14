@@ -193,6 +193,7 @@ function accountButtons(account) {
     +'<button class="btn ghost sm" data-account="rename"'+id+'>Rename</button>'
     +'<button class="btn ghost sm" data-account="relogin"'+id+'>Sign in again</button>'
     +(account.accessReady ? '<button class="btn ghost sm" data-account="clients"'+id+'>Service tokens</button>' : '')
+    +(account.alerts ? '<button class="btn ghost sm" data-account="alerts-check"'+id+'>Check alerts</button><button class="btn ghost sm" data-account="alerts-off"'+id+'>Turn off alerts</button>' : '')
     +'<button class="btn danger sm" data-account="remove"'+id+(inUse ? ' disabled title="This account is used by a saved project"' : '')+'>Remove</button></div>';
 }
 
@@ -201,6 +202,25 @@ function accessHint(account) {
   return account.accessReady
     ? '<p class="hint">Cloudflare Access: API token saved. Protect a custom domain from its Edit panel.</p>'
     : '<p class="hint">Cloudflare Access: no API token. Run <code>cftunnel account token set '+esc(account.id)+'</code> to protect custom domains.</p>';
+}
+
+/** Alerts are set up from the terminal because the Telegram bot token is part of the webhook URL. */
+function alertsHint(account) {
+  const chat = account.alerts ? String(account.alerts.chatId) : '';
+  return account.alerts
+    ? '<p class="hint">Tunnel health alerts: on, sent by Cloudflare to Telegram chat '+esc(chat.startsWith('@') || chat.length <= 4 ? chat : '…'+chat.slice(-4))+'.</p>'
+    : '<p class="hint">Tunnel health alerts: off. Run <code>cftunnel alerts telegram --account '+esc(account.id)+'</code> to get Healthy/Down changes in Telegram, even when this computer is off.</p>';
+}
+
+async function checkAlerts(id, card) {
+  card.querySelector('.alerts-check')?.remove();
+  const box = document.createElement('p'); box.className = 'hint alerts-check'; box.textContent = 'Checking Cloudflare…'; card.append(box);
+  try {
+    const s = await api('/api/accounts/'+encodeURIComponent(id)+'/alerts');
+    box.textContent = s.remoteError ? 'Could not check Cloudflare: '+s.remoteError
+      : s.remote && !s.remote.policyFound ? 'Cloudflare no longer has this alert. Run cftunnel alerts telegram again.'
+      : 'Cloudflare has the alert. Last delivered: '+(s.remote?.lastSuccess || 'not yet')+(s.remote?.lastFailure ? '. Last failure: '+s.remote.lastFailure : '')+'.';
+  } catch (error) { box.textContent = error.message; }
 }
 
 async function showAccessClients(id, card) {
@@ -229,7 +249,7 @@ async function accountsHtml() {
   const select = '<select aria-label="Default account" data-setting="defaultAccountId" data-saved="'+esc(selected)+'">'+accountOptionsHtml+'</select>';
   const accounts = data.accounts.map(account => '<div class="account"><div class="account-top"><b>'+esc(account.label)
     +'</b>'+accountBadge(account)+'</div><p class="hint">'+esc(account.tunnelCount)+' saved project(s) use this account.</p>'
-    +accessHint(account)+accountButtons(account)+'</div>').join('');
+    +accessHint(account)+alertsHint(account)+accountButtons(account)+'</div>').join('');
   const fresh = discovery.candidates.filter(candidate => !candidate.alreadyImported && !candidate.duplicateOf);
   let importPanel = '';
   if (discovery.error) importPanel = settingsGroup('Import certificates', '<p class="hint">'+esc(discovery.error)+'</p>');
@@ -306,6 +326,14 @@ async function accountAction(action, id, button) {
     return;
   }
   if (action === 'clients') return showAccessClients(id, button.closest('.account'));
+  if (action === 'alerts-check') return checkAlerts(id, button.closest('.account'));
+  if (action === 'alerts-off') {
+    if (!confirm('Remove the tunnel health alert and its Telegram webhook from Cloudflare?')) return;
+    await api('/api/accounts/'+encodeURIComponent(id)+'/alerts/off', { method: 'POST', body: '{}' });
+    toast('Tunnel health alerts turned off');
+    if (settingsTab === 'accounts') return renderSettings();
+    return;
+  }
   if (action === 'revoke-client') {
     if (!confirm('Revoke this service token? Projects that allow it are updated first, and machines using it lose access.')) return;
     const result = await api('/api/accounts/'+encodeURIComponent(id)+'/access-clients/revoke', { method: 'POST', body: JSON.stringify({ id: button.dataset.client }) });

@@ -50,7 +50,7 @@ Everyday:
   cftunnel account list|discover|import <file|--all>|login|verify|rename|remove|default
                               Manage Cloudflare accounts (one certificate per account)
   cftunnel account token set|status|clear [ACCOUNT]
-                              Save the API token Cloudflare Access needs (read from the terminal, kept in a 0600 file).
+                              Save the API token Access and alerts need (read from the terminal, kept in a 0600 file).
                               CLOUDFLARE_API_TOKEN, when set, takes precedence.
   cftunnel settings [get [KEY] | set KEY VALUE]
   cftunnel update [--check]   Check for or install a new cftunnel version
@@ -74,6 +74,9 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel access tokens [--account ID]
   cftunnel access token create NAME [--duration 8760h] | rotate ID | revoke ID
                               Service tokens; the secret is printed once and never saved
+  cftunnel alerts telegram [--chat ID] | status | off [--account ID]
+                              Cloudflare sends tunnel health changes (Healthy, Degraded, Down, Inactive) to Telegram,
+                              even when this computer is off. The bot token goes to Cloudflare and is never saved here.
   cftunnel diag [PROJECT]     Collect a cloudflared diagnostics zip from the running connector
   cftunnel cleanup [PROJECT]  Remove stale Cloudflare connections of a custom-domain tunnel
 
@@ -85,7 +88,7 @@ Origin options (quick, create, edit):
   --allow-email LIST          Quick Tunnels only: only these emails (or *@domain) can open the URL, via a one-time PIN.
                               Needs cloudflared 2026.9.2+. Pass "" with edit to remove it.
 
-Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access settings update dns
+Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts settings update dns
 Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project PROJECT --port PORT --dry-run --yes --json --no-open --browser --foreground
 UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
@@ -112,7 +115,7 @@ function originFlags(current: Record<string, unknown> = {}): Record<string, unkn
   return touched ? next : undefined;
 }
 function allowedEmailsFlag(): string | undefined { return args.includes('--allow-email') ? value('--allow-email') ?? '' : args.includes('--allow-emails') ? value('--allow-emails') ?? '' : undefined; }
-const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration']);
+const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat']);
 /** The project named by --project or the first positional argument, else the project saved for this folder. */
 async function projectRef(service: any, options: { required?: boolean } = {}): Promise<string | undefined> {
   let reference = value('--project');
@@ -374,12 +377,14 @@ async function accountToken(service: any, action: string, accountId?: string) {
   if (action === 'status') return print(service.accessTokenStatus(accountId));
   if (action === 'clear') { const removed = service.clearAccessToken(accountId ?? ''); return console.log(removed ? 'Removed the saved Access API token.' : 'No Access API token was saved for this account.'); }
   if (action !== 'set') throw new Error('Usage: cftunnel account token set|status|clear [ACCOUNT]');
-  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with these account permissions:\n  Access: Apps and Policies → Edit\n  Access: Service Tokens → Edit\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
+  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the account permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
   const token = await readSecret('API token: ');
   if (!token) throw new Error('No token was entered.');
-  await service.saveAccessToken(accountId ?? '', token);
+  const saved = await service.saveAccountToken(accountId ?? '', token);
+  console.log(`Saved the API token for ${saved.label}.`);
+  console.log(`  Access: ${saved.access === 'ready' ? 'ready' : `not available. ${saved.access}`}`);
+  console.log(`  Alerts: ${saved.alerts === 'ready' ? 'ready' : `not available. ${saved.alerts}`}`);
   const status = service.accessTokenStatus(accountId);
-  console.log(`Saved the Access API token for ${status.label}.`);
   if (status.source === 'env') console.log('Note: CLOUDFLARE_API_TOKEN is set in this shell and takes precedence over the saved token.');
 }
 
@@ -461,6 +466,49 @@ async function accessCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
+/** Tunnel health alerts sent by Cloudflare to Telegram. The bot token is read like a password and never saved here. */
+async function alertsCommand(sub = 'status') {
+  if (!['status', 'telegram', 'off'].includes(sub)) throw new Error(`Unknown alerts command "${sub}". Use status, telegram, or off.`);
+  const service = localService();
+  try {
+    const account = value('--account');
+    if (sub === 'status') {
+      const status = await service.alertsStatus(account);
+      if (flag('--json')) return print(status);
+      if (!status.enabled) return console.log(`Tunnel health alerts are off for ${status.label}. Turn them on with \`cftunnel alerts telegram\`.`);
+      console.log(`Tunnel health alerts for ${status.label}: Telegram chat ${status.chat}, since ${status.createdAt?.slice(0, 10)}.`);
+      if (status.remoteError) console.log(`Could not check Cloudflare: ${status.remoteError}`);
+      else if (status.remote && !status.remote.policyFound) { process.exitCode = 1; console.log('Cloudflare no longer has this alert. Run `cftunnel alerts telegram` again.'); }
+      else if (status.remote) console.log(`Last delivered: ${status.remote.lastSuccess ?? 'not yet'}${status.remote.lastFailure ? `. Last failure: ${status.remote.lastFailure}` : ''}`);
+      return;
+    }
+    if (sub === 'off') {
+      if (!await confirm('Remove the tunnel health alert and its Telegram webhook from Cloudflare?')) return console.log('Cancelled.');
+      const result = await service.disableAlerts(account);
+      return console.log(result.removed ? `Tunnel health alerts are off for ${result.label}.` : 'No alerts were set up for this account.');
+    }
+    console.error('1. In Telegram, open @BotFather, send /newbot, and copy the bot token.\n2. Send your bot any message (or add it to a group and post there).\nCloudflare will post Healthy, Degraded, Down and Inactive changes for every tunnel in this account to that chat.');
+    const botToken = await readSecret('Bot token: ');
+    if (!botToken) throw new Error('No bot token was entered.');
+    let chatId = value('--chat');
+    if (!chatId) {
+      const chats = await service.telegramChats(botToken);
+      if (!chats.length) throw new Error('The bot has no messages yet. Send it a message in Telegram, then run this again, or pass --chat CHAT_ID.');
+      if (chats.length === 1) chatId = chats[0].id;
+      else {
+        if (!stdin.isTTY) throw new Error(`The bot is in several chats. Pass one with --chat: ${chats.map((chat: any) => `${chat.id} (${chat.title})`).join(', ')}`);
+        chats.forEach((chat: any, index: number) => console.error(`  ${index + 1}. ${chat.title} (${chat.type}, ${chat.id})`));
+        const rl = createInterface({ input: stdin, output: process.stderr });
+        try { const pick = Number((await rl.question('Send alerts to chat number: ')).trim()); chatId = chats[pick - 1]?.id; } finally { rl.close(); }
+        if (!chatId) throw new Error('No chat was chosen.');
+      }
+      console.error(`Using chat ${chats.find((chat: any) => chat.id === chatId)?.title ?? chatId}.`);
+    }
+    const status = await service.setupTelegramAlerts(account, { botToken, chatId: chatId! });
+    console.log(`Tunnel health alerts for ${status.label} now go to Telegram chat ${status.chat}. A test message was sent there.`);
+  } finally { service.close(); }
+}
+
 async function settings(sub = 'get') {
   const service = localService();
   try {
@@ -525,6 +573,7 @@ async function main() {
   if (command === 'account' || command === 'accounts') return account(args[1]);
   if (command === 'settings') return settings(args[1]);
   if (command === 'access') return accessCommand(args[1]);
+  if (command === 'alerts') return alertsCommand(args[1]);
   if (command === 'update') return update();
   if (command === 'dns') return dnsCommand(args[1]);
   if (command === 'list' || command === 'ls') return listCommand();

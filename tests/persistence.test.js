@@ -37,7 +37,7 @@ test('applies the initial migration only once across reopen', async () => {
   openStateDatabase(filename).close();
   const reopened = openStateDatabase(filename);
   const rows = reopened.prepare('SELECT version FROM schema_migrations').all();
-  assert.deepEqual(rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
+  assert.deepEqual(rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }]);
   reopened.close();
   await rm(root, { recursive: true, force: true });
 });

@@ -21,7 +21,9 @@ export interface SavedTunnel {
 }
 export interface TunnelAccess { appId: string; hostname: string; emails: string[]; clients: string[]; }
 export interface SavedEvent { id: string; projectId?: string; severity: string; type: string; title: string; message: string; createdAt: string; }
-export interface SavedAccount { id: string; label: string; accountTag?: string; certPath: string; source: 'login' | 'import'; status: string; lastVerifiedAt?: string; createdAt: string; updatedAt: string; }
+export interface SavedAccount { id: string; label: string; accountTag?: string; certPath: string; source: 'login' | 'import'; status: string; lastVerifiedAt?: string; createdAt: string; updatedAt: string; alerts?: AccountAlerts; }
+/** Cloudflare Notifications this app set up for an account. Ids only: the webhook URL (with the bot token) stays in Cloudflare. */
+export interface AccountAlerts { channel: 'telegram'; destinationId: string; policyId: string; chatId: string; createdAt: string; }
 
 function safeJson(value: unknown): string { return JSON.stringify(redactValue(value)); }
 const projectColumns = 'id, display_name, path, profile, auto_start, created_at, updated_at';
@@ -31,7 +33,7 @@ function tunnelRow(row: any): SavedTunnel {
   const origin = parseJson<OriginOptions>(row.origin_json); const allowedEmails = parseJson<string[]>(row.allowed_emails_json); const access = parseJson<TunnelAccess>(row.access_json);
   return { id: row.id, projectId: row.project_id, kind: row.kind, name: row.name ?? undefined, uuid: row.uuid ?? undefined, hostname: row.hostname ?? undefined, localUrl: row.local_url ?? undefined, configPath: row.config_path ?? undefined, credentialsPath: row.credentials_path ?? undefined, accountId: row.account_id ?? undefined, origin: origin && Object.keys(origin).length ? origin : undefined, allowedEmails: allowedEmails?.length ? allowedEmails : undefined, routedHostname: row.routed_hostname ?? undefined, access: access?.appId ? access : undefined };
 }
-function accountRow(row: any): SavedAccount { return { id: row.id, label: row.label, accountTag: row.account_tag ?? undefined, certPath: row.cert_path, source: row.source, status: row.status, lastVerifiedAt: row.last_verified_at ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at }; }
+function accountRow(row: any): SavedAccount { const alerts = parseJson<AccountAlerts>(row.alerts_json); return { id: row.id, label: row.label, accountTag: row.account_tag ?? undefined, certPath: row.cert_path, source: row.source, status: row.status, lastVerifiedAt: row.last_verified_at ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at, alerts: alerts?.policyId ? alerts : undefined }; }
 
 export class StateStore {
   constructor(private readonly db: Database.Database) {}
@@ -143,6 +145,11 @@ export class StateStore {
     this.db.prepare('UPDATE cloudflare_accounts SET label=?, status=?, last_verified_at=?, updated_at=? WHERE id=?')
       .run(input.label ?? current.label, input.status ?? current.status, input.verified ? now : current.lastVerifiedAt ?? null, now, id);
     return this.getAccount(id);
+  }
+
+  setAccountAlerts(id: string, alerts: AccountAlerts | undefined): void {
+    const result = this.db.prepare('UPDATE cloudflare_accounts SET alerts_json=? WHERE id=?').run(alerts?.policyId ? JSON.stringify(alerts) : null, id);
+    if (!result.changes) throw new Error(`Cloudflare account not found: ${id}`);
   }
 
   removeAccount(id: string): void {

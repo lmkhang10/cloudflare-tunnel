@@ -26,12 +26,12 @@ export class AccessManager {
     this.clientFor = options.clientFor ?? ((token, accountTag) => new CloudflareAccessClient({ token, accountTag }));
   }
 
-  /** Checks a token against the account before it is saved, so a wrong or under-scoped token is caught at once. */
-  async saveToken(accountId: string, token: string): Promise<void> {
+  /** Whether a token can manage Access in the account: undefined when it can, else the reason. */
+  async checkToken(accountId: string, token: string): Promise<string | undefined> {
     const account = this.store.getAccount(accountId);
     if (!account.accountTag) throw new Error(`${account.label} has no Cloudflare account id in its certificate. Sign in to it again first.`);
-    await this.clientFor(token.trim(), account.accountTag).verify();
-    this.accounts.setAccessToken(accountId, token);
+    try { await this.clientFor(token.trim(), account.accountTag).verify(); return undefined; }
+    catch (error) { return error instanceof Error ? error.message : String(error); }
   }
 
   status(projectId: string): AccessStatus {

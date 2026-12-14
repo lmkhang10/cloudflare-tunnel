@@ -91,10 +91,9 @@ test('stores the Access API token in a 0600 file and lets the environment overri
   await h.dispose();
 });
 
-test('verifies a token with Cloudflare before saving it', async () => {
+test('reports when a token cannot manage Access', async () => {
   const h = await harness(fakeCloudflare({ forbidden: true }));
-  await assert.rejects(h.access.saveToken(h.account.id, TOKEN), /Access: Apps and Policies Edit/);
-  assert.equal(h.accounts.hasAccessToken(h.account.id), false);
+  assert.match(await h.access.checkToken(h.account.id, TOKEN), /Access: Apps and Policies Edit/);
   await h.dispose();
 });
 

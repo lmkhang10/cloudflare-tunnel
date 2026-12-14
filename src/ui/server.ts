@@ -78,6 +78,8 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (login) return handle(res, async () => call('getAccountLogin', id(login[1])));
       const accessView = url.pathname.match(/^\/api\/projects\/([^/]+)\/access$/);
       if (accessView) return handle(res, async () => call('accessStatus', id(accessView[1])));
+      const alertsView = url.pathname.match(/^\/api\/accounts\/([^/]+)\/alerts$/);
+      if (alertsView) return handle(res, async () => call('alertsStatus', id(alertsView[1])));
       const clients = url.pathname.match(/^\/api\/accounts\/([^/]+)\/access-clients$/);
       if (clients) return handle(res, async () => call('listAccessClients', id(clients[1])));
       const detail = url.pathname.match(/^\/api\/projects\/([^/]+)$/);
@@ -119,6 +121,9 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       // Creating or rotating a service token returns its secret, so those stay in the CLI and are not routed here.
       const access = url.pathname.match(/^\/api\/projects\/([^/]+)\/access(\/off)?$/);
       if (access) return handle(res, () => access[2] ? call('unprotectProject', id(access[1])) : call('protectProject', id(access[1]), { emails: body.emails, clients: body.clients }));
+      // Setting alerts up needs the Telegram bot token, so only turning them off is routed here.
+      const alertsOff = url.pathname.match(/^\/api\/accounts\/([^/]+)\/alerts\/off$/);
+      if (alertsOff) return handle(res, () => call('disableAlerts', id(alertsOff[1])));
       const revoke = url.pathname.match(/^\/api\/accounts\/([^/]+)\/access-clients\/revoke$/);
       if (revoke) return handle(res, () => call('revokeAccessClient', id(revoke[1]), body.id));
       const dnsCheck = url.pathname.match(/^\/api\/projects\/([^/]+)\/dns-check$/);

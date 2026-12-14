@@ -91,6 +91,22 @@ cftunnel access token revoke <TOKEN_ID>            # removes it from projects fi
 
 In the dashboard, **Edit** on a custom-domain project sets the allowed emails and ticks service tokens, and **Settings → Accounts → Service tokens** lists and revokes them. Creating and rotating tokens stay in the terminal so their secrets never pass through the local web service. cftunnel only edits Access applications it created (named `cftunnel: <hostname>`); it moves protection when the hostname changes and removes it when the project is deleted.
 
+## Tunnel health alerts in Telegram
+
+The background service already restarts connectors that crash or lose Cloudflare, but it cannot warn you when the computer itself is asleep or offline. Cloudflare can: its Tunnel Health Alert (free on every Zero Trust plan) reports Healthy, Degraded, Down and Inactive changes for every tunnel in the account, and cftunnel points it at a Telegram bot.
+
+1. In Telegram, open **@BotFather**, send `/newbot`, and copy the bot token. Send the new bot any message (or add it to a group and post there).
+2. Make sure the account's API token has the account permission **Notifications → Edit** (add it to the token from step 2 above, or create one with only this permission), then save it with `cftunnel account token set`.
+3. Turn alerts on:
+
+```bash
+cftunnel alerts telegram            # asks for the bot token, finds the chat, sends a test message
+cftunnel alerts status              # asks Cloudflare when it last delivered
+cftunnel alerts off
+```
+
+Setup first sends a test through the exact URL Cloudflare will use and creates nothing in Cloudflare if Telegram refuses it. The bot token is part of that webhook URL: it is stored by Cloudflare as a webhook destination and never saved on this computer. **Settings → Accounts** shows whether alerts are on, checks delivery, and turns them off.
+
 ## Commands
 
 | Command | What it does |
@@ -109,9 +125,10 @@ In the dashboard, **Edit** on a custom-domain project sets the allowed emails an
 | `cftunnel diag [PROJECT]` | Save a cloudflared diagnostics zip from the running connector |
 | `cftunnel cleanup [PROJECT]` | Remove stale Cloudflare connections of a custom-domain tunnel |
 | `cftunnel retry [PROJECT] --replace-dns` | Run the full setup again; `--replace-dns` points a hostname that already has a DNS record at this tunnel |
-| `cftunnel account ...` | Manage Cloudflare accounts; `account token set` saves the API token Access needs |
+| `cftunnel account ...` | Manage Cloudflare accounts; `account token set` saves the API token Access and alerts need |
 | `cftunnel access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
 | `cftunnel access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
+| `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |
 | `cftunnel doctor` | Check Node.js, cloudflared, and accounts |
