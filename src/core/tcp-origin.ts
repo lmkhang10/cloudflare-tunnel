@@ -1,6 +1,6 @@
 /**
  * Non-HTTP origins a custom-domain tunnel can carry. Visitors reach them with `cloudflared access tcp` (or
- * `cftunnel connect`), which needs no Spectrum and works on the Free plan. Quick Tunnels carry HTTP only.
+ * `cftk connect`), which needs no Spectrum and works on the Free plan. Quick Tunnels carry HTTP only.
  */
 export const TCP_SCHEMES: Record<string, number | undefined> = { 'tcp:': undefined, 'ssh:': 22, 'rdp:': 3389, 'smb:': 445 };
 
@@ -17,7 +17,7 @@ export function originPort(localUrl: string): number | undefined {
   return TCP_SCHEMES[url.protocol];
 }
 
-/** How to use a local port opened by `cftunnel connect`, by protocol. */
+/** How to use a local port opened by `cftk connect`, by protocol. */
 export function clientHint(scheme: string, localPort: number): string {
   if (scheme === 'ssh:') return `ssh -p ${localPort} USER@127.0.0.1`;
   if (scheme === 'rdp:') return `Open your Remote Desktop client and connect to 127.0.0.1:${localPort}`;
@@ -26,7 +26,7 @@ export function clientHint(scheme: string, localPort: number): string {
 }
 
 /** The command a visitor runs to reach a TCP hostname. */
-export function connectCommand(hostname: string): string { return `cftunnel connect ${hostname}`; }
+export function connectCommand(hostname: string): string { return `cftk connect ${hostname}`; }
 
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])$/i;
 

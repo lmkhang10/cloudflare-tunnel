@@ -9,7 +9,7 @@ const exec = promisify(execFile);
 
 test('CLI help reports the package version and consumer-safe invocation', async () => {
   const { stdout } = await exec(process.execPath, ['dist/cli/main.js', '--help']);
-  assert.match(stdout, new RegExp(`cloudflare-tunnel-kit ${packageJson.version.replaceAll('.', '\\.')}`));
+  assert.match(stdout, new RegExp(`cloudflare-tool-kit ${packageJson.version.replaceAll('.', '\\.')}`));
   assert.match(stdout, /npx cf-tunnel ui/);
 });
 

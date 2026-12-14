@@ -58,7 +58,7 @@ export function spawnDetached(executable: string, args: string[], env: NodeJS.Pr
   });
 }
 
-/** Starts `cftunnel daemon run` detached from the terminal and waits until it answers. */
+/** Starts `cftk daemon run` detached from the terminal and waits until it answers. */
 export async function spawnDaemon(options: { nodePath: string; cliPath: string; dataDir: string; args?: string[]; env?: NodeJS.ProcessEnv; timeoutMs?: number }): Promise<DaemonClient> {
   await spawnDetached(options.nodePath, [options.cliPath, 'daemon', 'run', ...(options.args ?? [])], options.env);
   const deadline = Date.now() + (options.timeoutMs ?? 15_000);

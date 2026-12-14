@@ -245,7 +245,7 @@ test('doctor reports a deleted or hijacked offline route', async () => {
   h.cloudflare.routes.length = 0;
   checks = await deepChecks(base);
   const missing = checks.find(check => check.name === 'Offline page');
-  assert.equal(missing.state, 'failed'); assert.match(missing.fix, /cftunnel offline on/);
+  assert.equal(missing.state, 'failed'); assert.match(missing.fix, /cftk offline on/);
   await h.dispose();
 });
 
@@ -351,7 +351,7 @@ test('doctor and the dashboard API cover the no-cache rule', async () => {
   assert.equal((await deepChecks(base)).find(check => check.name === 'No cache').state, 'passed');
   h.cloudflare.cache.rules.pop();
   const missing = (await deepChecks(base)).find(check => check.name === 'No cache');
-  assert.equal(missing.state, 'failed'); assert.match(missing.fix, /cftunnel cache on/);
+  assert.equal(missing.state, 'failed'); assert.match(missing.fix, /cftk cache on/);
 
   const service = new TunnelKitService({ store: h.store, supervisor: { status: () => ({ state: 'stopped' }) }, quickWorkflow: {}, namedWorkflow: {}, cloudflare: {}, accounts: h.accounts, edge: h.edge });
   service.record = () => undefined;

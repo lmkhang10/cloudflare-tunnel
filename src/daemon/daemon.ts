@@ -59,7 +59,7 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
   // Started from the Dock or launchd, the service inherits a minimal PATH; every connector it spawns needs the usual folders.
   process.env.PATH = withCommonBinDirs(process.env.PATH);
   process.env.GODEBUG = withSystemResolver();
-  const env = process.env.CLOUDFLARE_TUNNEL_KIT_DATA_DIR ? { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: process.env.CLOUDFLARE_TUNNEL_KIT_DATA_DIR } : undefined;
+  const env = process.env.CLOUDFLARE_TOOL_KIT_DATA_DIR ? { CLOUDFLARE_TOOL_KIT_DATA_DIR: process.env.CLOUDFLARE_TOOL_KIT_DATA_DIR } : undefined;
   const service = createTunnelKitService({ dataDir: options.dataDir, version: options.version, runtime: { nodePath: options.nodePath, cliPath: options.cliPath, env } });
   const settings = service.getSettings();
   const resumeFile = path.join(options.dataDir, 'resume.json');
@@ -111,7 +111,7 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
   rmSync(resumeFile, { force: true });
   const url = `http://127.0.0.1:${port}`;
   writeDaemonInfo(options.dataDir, { pid: process.pid, port, token, version: options.version, startedAt, url });
-  log('info', `Cloudflare Tunnel Kit v${options.version} background service ready at ${url} (pid ${process.pid}).`);
+  log('info', `Cloudflare Tool Kit v${options.version} background service ready at ${url} (pid ${process.pid}).`);
 
   watchdog = new ConnectorWatchdog({
     onExit: listener => (service as any).supervisor.onExit(listener),
@@ -223,7 +223,7 @@ async function restoreProjects(service: TunnelKitService, projectIds: string[], 
 async function startTray(options: DaemonOptions, runtimeDir: string, log: Logger): Promise<void> {
   const runtime = runtimeStatus(runtimeDir);
   if (!runtime.installed || !runtime.binary) return;
-  if (!runtime.current) log('warn', `Desktop runtime ${runtime.version} differs from ${runtime.expected}; run \`cftunnel tray\` to update it.`);
+  if (!runtime.current) log('warn', `Desktop runtime ${runtime.version} differs from ${runtime.expected}; run \`cftk tray\` to update it.`);
   try { await launchTray({ binary: runtime.binary, appBinary: process.platform === 'darwin' ? appBundleBinary() : undefined, dataDir: options.dataDir, nodePath: options.nodePath, cliPath: options.cliPath }); }
   catch (error) { log('warn', `Could not start the menu bar app: ${error instanceof Error ? error.message : String(error)}`); }
 }
@@ -237,8 +237,8 @@ async function installUpdate(service: TunnelKitService, options: DaemonOptions, 
   if (service.busy) throw new Error('A tunnel setup is still running. Try again when it finishes.');
   try {
     const { version } = await service.updates.install();
-    log('info', `Installed cftunnel ${version}; restarting the background service.`);
-    service.feed.push({ type: 'update-installed', title: `cftunnel ${version} installed`, message: 'Restarting the background service. Running tunnels will reconnect in a few seconds.', notify: true });
+    log('info', `Installed cftk ${version}; restarting the background service.`);
+    service.feed.push({ type: 'update-installed', title: `cftk ${version} installed`, message: 'Restarting the background service. Running tunnels will reconnect in a few seconds.', notify: true });
     writeResume(path.join(options.dataDir, 'resume.json'), service.runningProjectIds(), port);
     setTimeout(() => {
       const underLaunchd = process.env.CFTUNNEL_LAUNCHD === '1';
@@ -247,7 +247,7 @@ async function installUpdate(service: TunnelKitService, options: DaemonOptions, 
       if (options.port !== undefined) args.push('--port', String(options.port));
       if (options.tray === false) args.push('--no-tray');
       void shutdown(underLaunchd ? 75 : 0, `update to ${version}`, underLaunchd ? undefined : () =>
-        spawnDetached(options.nodePath, args, { ...process.env, CLOUDFLARE_TUNNEL_KIT_DATA_DIR: options.dataDir }));
+        spawnDetached(options.nodePath, args, { ...process.env, CLOUDFLARE_TOOL_KIT_DATA_DIR: options.dataDir }));
     }, 500);
     return { installed: version, restarting: true };
   } catch (error) {

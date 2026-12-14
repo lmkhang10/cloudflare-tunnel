@@ -45,7 +45,7 @@ export class AlertsManager {
     const chatId = input.chatId.trim(); const url = telegramWebhookUrl(input.botToken.trim(), chatId);
     await this.telegram.sendLikeCloudflare(url, `cftunnel: Cloudflare Tunnel health alerts for ${account.label} will arrive in this chat.`);
     if (account.alerts) await this.remove(client, account.alerts);
-    const destinationId = await client.createWebhook(`cftunnel Telegram (${account.label})`.slice(0, 100), url);
+    const destinationId = await client.createWebhook(`cftk Telegram (${account.label})`.slice(0, 100), url);
     let policyId: string;
     try { policyId = await client.createTunnelHealthPolicy(`cftunnel: tunnel health → Telegram`, destinationId); }
     catch (error) { await client.deleteWebhook(destinationId).catch(() => undefined); throw error; }
@@ -88,7 +88,7 @@ export class AlertsManager {
     const account = this.store.getAccount(this.resolveAccountId(accountId));
     if (!account.accountTag) throw new Error(`${account.label} has no Cloudflare account id in its certificate. Sign in to it again first.`);
     const token = this.accounts.accessToken(account.id);
-    if (!token) throw new Error(`Alerts need an API token for ${account.label} with the account permission Notifications → Edit. Run \`cftunnel account token set ${account.id}\`.`);
+    if (!token) throw new Error(`Alerts need an API token for ${account.label} with the account permission Notifications → Edit. Run \`cftk account token set ${account.id}\`.`);
     return { account, client: this.clientFor(token, account.accountTag) };
   }
 }

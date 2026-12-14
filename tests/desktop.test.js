@@ -51,7 +51,7 @@ import { bundleIsCurrent, installAppBundle, readBundleConfig, createServer } fro
 
 test('builds a Dock-ready app bundle that records how to reach the CLI', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'cf-bundle-'));
-  const target = path.join(root, 'Applications', 'Cloudflare Tunnel Kit.app');
+  const target = path.join(root, 'Applications', 'Cloudflare Tool Kit.app');
   const calls = [];
   const run = async (executable, args) => {
     calls.push([path.basename(executable), args[0]]);
@@ -63,7 +63,7 @@ test('builds a Dock-ready app bundle that records how to reach the CLI', async (
   assert.deepEqual(calls[0], ['cp', '-cR']);
   assert.ok(calls.some(call => call[0] === 'plutil') && calls.some(call => call[0] === 'sips' && call[1] === '-s') && calls.some(call => call[0] === 'codesign'));
   assert.equal(readBundleConfig(target).cliPath, '/lib/cli/main.js');
-  assert.match(await readFile(path.join(target, 'Contents', 'Resources', 'app', 'main.js'), 'utf8'), /CLOUDFLARE_TUNNEL_KIT_DATA_DIR \?\?= config\.dataDir/);
+  assert.match(await readFile(path.join(target, 'Contents', 'Resources', 'app', 'main.js'), 'utf8'), /CLOUDFLARE_TOOL_KIT_DATA_DIR \?\?= config\.dataDir/);
   assert.equal(bundleIsCurrent(config, target), true);
   assert.equal(bundleIsCurrent({ ...config, cliPath: '/elsewhere.js' }, target), false);
   await rm(root, { recursive: true, force: true });
@@ -72,7 +72,7 @@ test('builds a Dock-ready app bundle that records how to reach the CLI', async (
 test('keeps the installed bundle if signing its replacement fails', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'cf-bundle-repair-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const target = path.join(root, 'Cloudflare Tunnel Kit.app');
+  const target = path.join(root, 'Cloudflare Tool Kit.app');
   const electronBinary = '/runtime/dist/Electron.app/Contents/MacOS/Electron';
   const config = { version: '1.0.0', nodePath: '/bin/node', cliPath: '/lib/cli/main.js', dataDir: '/data' };
   let failSigning = false;

@@ -8,7 +8,7 @@ export interface AutostartSpec {
   logDir: string;
   /** PATH for the background service; launchd starts agents with only /usr/bin:/bin:/usr/sbin:/sbin. */
   pathEnv: string;
-  /** Extra environment for the service, such as CLOUDFLARE_TUNNEL_KIT_DATA_DIR. */
+  /** Extra environment for the service, such as CLOUDFLARE_TOOL_KIT_DATA_DIR. */
   env?: Record<string, string>;
 }
 
@@ -33,7 +33,7 @@ export function createAutostartBackend(options: { platform?: string; home?: stri
 
 export class UnsupportedAutostart implements AutostartBackend {
   constructor(private readonly platform: string) {}
-  private message(): string { return `Launch at login is not supported on ${this.platform} yet. Start the service with \`cftunnel daemon start\`.`; }
+  private message(): string { return `Launch at login is not supported on ${this.platform} yet. Start the service with \`cftk daemon start\`.`; }
   async status(): Promise<AutostartStatus> { return { supported: false, enabled: false, loaded: false, stale: false, detail: this.message() }; }
   async enable(): Promise<AutostartStatus> { throw new Error(this.message()); }
   async disable(): Promise<AutostartStatus> { return this.status(); }

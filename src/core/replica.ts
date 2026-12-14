@@ -16,7 +16,7 @@ export function replicaDir(name: string): string { return `/etc/cloudflared/${re
 export function replicaFiles(input: ReplicaInput): Record<string, string> {
   const slug = replicaSlug(input.name); const dir = replicaDir(input.name);
   const image = `cloudflare/cloudflared:${input.cloudflaredVersion && /^\d{4}\.\d+\.\d+$/.test(input.cloudflaredVersion) ? input.cloudflaredVersion : 'latest'}`;
-  const config = `# Replica connector for ${input.hostname}, made by cftunnel. Requests go to whichever connector is up.\n`
+  const config = `# Replica connector for ${input.hostname}, made by cftk. Requests go to whichever connector is up.\n`
     + namedTunnelConfig({ uuid: input.uuid, credentialsPath: `${dir}/credentials.json`, hostname: input.hostname, localUrl: input.origin, origin: input.originOptions })
     + 'no-autoupdate: true\n';
   const compose = `# docker compose up -d   (in this folder)\n# Host networking lets ${input.origin} mean this machine. On Docker Desktop, use http://host.docker.internal:PORT in config.yml instead.\nservices:\n  cloudflared-${slug}:\n    image: ${image}\n    command: tunnel --config ${dir}/config.yml run\n    network_mode: host\n    restart: unless-stopped\n    # The image runs as user 65532; give it the credentials: sudo chown 65532 credentials.json\n    volumes:\n      - ./config.yml:${dir}/config.yml:ro\n      - ./credentials.json:${dir}/credentials.json:ro\n`;
@@ -36,7 +36,7 @@ chat or a git repository. If it leaks, delete and recreate the tunnel.
 
 Docker:   docker compose up -d
 systemd:  see the first line of cloudflared-${slug}.service
-Check:    cftunnel connectors ${input.name}   (on this computer: lists both connectors)
+Check:    cftk connectors ${input.name}   (on this computer: lists both connectors)
 Remove:   docker compose down   or   sudo systemctl disable --now cloudflared-${slug}
 `;
   return { 'config.yml': config, 'compose.yaml': compose, [`cloudflared-${slug}.service`]: unit, 'README.txt': readme };

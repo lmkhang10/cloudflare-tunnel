@@ -161,7 +161,7 @@ test('the dashboard reads and changes WAF presets', async () => {
   } finally { server.close(); await h.dispose(); }
 });
 
-test('quota counts rules per zone, tells cftunnel rules apart and warns before limits', async () => {
+test('quota counts rules per zone, tells cftk rules apart and warns before limits', async () => {
   const cloudflare = fakeCloudflare({ custom: [...theirs, { id: 'm2', description: 'a' }, { id: 'm3', description: 'b' }, { id: 'm4', description: 'c' }] });
   cloudflare.phases[CACHE] = { id: 'rs-cache', rules: [{ id: 'c1', description: 'cftunnel: no cache for app.example.com', action: 'set_cache_settings' }] };
   const h = await harness({ cloudflare, hosts: ['app.example.com', 'shop.example.com', 'app.other.test'] });
@@ -187,7 +187,7 @@ test('quota warnings say which feature a full rule list blocks', () => {
   assert.deepEqual(ruleUsage([{ description: 'cftunnel: protection' }, { description: 'mine' }], 5), { used: 2, ours: 1, limit: 5 });
   const full = ruleWarnings('z.com', { customRules: { used: 5, ours: 0, limit: 5 }, rateLimitRules: { used: 1, ours: 1, limit: 1 }, cacheRules: { used: 2, ours: 0 } });
   assert.match(full[0], /uses all 5 WAF custom rules, so WAF presets \(block scanners, countries\) cannot be turned on/);
-  assert.match(full[1], /cftunnel's own rule is one of them and keeps working/);
+  assert.match(full[1], /cftk's own rule is one of them and keeps working/);
   assert.equal(full.length, 2, 'no limit known, no warning');
   assert.equal(workersWarning(100000 * QUOTA_WARNING_SHARE - 1), undefined);
   assert.match(workersWarning(100000), /error 1027 until midnight UTC/);

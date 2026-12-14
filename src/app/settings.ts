@@ -11,7 +11,7 @@ export type SettingDefinition = Descriptor & { key: string; group: SettingGroup;
 export const settingDefinitions = [
   { key: 'trayEnabled', group: 'general', type: 'boolean', default: true, label: 'Start the tray app with the service', hint: 'Applies after the background service restarts.' },
   { key: 'openWindowOnLaunch', group: 'general', type: 'boolean', default: false, label: 'Open the dashboard when the tray starts automatically' },
-  { key: 'showDockIcon', group: 'general', type: 'boolean', default: false, label: 'Always show the Dock icon (macOS)', hint: 'Off shows it only while the window is open. Keep the app in the Dock from ~/Applications/Cloudflare Tunnel Kit.app.' },
+  { key: 'showDockIcon', group: 'general', type: 'boolean', default: false, label: 'Always show the Dock icon (macOS)', hint: 'Off shows it only while the window is open. Keep the app in the Dock from ~/Applications/Cloudflare Tool Kit.app.' },
   { key: 'uiPort', group: 'general', type: 'integer', default: 0, min: 0, max: 65535, label: 'Local UI port', hint: '0 picks a free port. A fixed port keeps bookmarks stable. Applies after the service restarts.' },
   { key: 'restoreTunnelsOnLaunch', group: 'tunnels', type: 'boolean', default: true, label: 'Start projects marked Auto-start', hint: 'Choose which projects to start using Auto-start on each project row.' },
   { key: 'autoRestartOnCrash', group: 'tunnels', type: 'boolean', default: true, label: 'Restart a connector that exits unexpectedly' },
@@ -25,7 +25,7 @@ export const settingDefinitions = [
   { key: 'trafficAlertErrorRate', group: 'notifications', type: 'integer', default: 10, min: 1, max: 100, label: 'Failed requests that trigger a notification (%)', hint: 'Share of requests in the last hour that ended in a 5xx error, counted only from 20 errors up.' },
   { key: 'notifyOnQuickUrl', group: 'notifications', type: 'boolean', default: true, label: 'Notify when a Quick Tunnel receives a new URL' },
   { key: 'checkForUpdates', group: 'updates', type: 'boolean', default: true, label: 'Check for updates automatically', hint: 'Reads the public npm registry and GitHub releases. Nothing about this machine is sent.' },
-  { key: 'autoInstallUpdates', group: 'updates', type: 'boolean', default: false, label: 'Install cftunnel updates automatically', hint: 'Only for global npm installs. Running tunnels restart briefly.' },
+  { key: 'autoInstallUpdates', group: 'updates', type: 'boolean', default: false, label: 'Install cftk updates automatically', hint: 'Only for global npm installs. Running tunnels restart briefly.' },
   { key: 'updateCheckIntervalHours', group: 'updates', type: 'integer', default: 24, min: 1, max: 720, label: 'Hours between update checks' },
   { key: 'defaultAccountId', group: 'tunnels', type: 'string', default: '', maxLength: 64, label: 'Default Cloudflare account' },
 ] as const satisfies readonly SettingDefinition[];

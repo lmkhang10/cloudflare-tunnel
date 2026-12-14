@@ -10,13 +10,13 @@ export function dashboardPage(version = '0.1.8', options: PageOptions = {}): str
   const boot = JSON.stringify({ cwd: process.cwd(), daemon: Boolean(options.daemon), shell: options.shell ?? 'browser' }).replace(/</g, '\\u003c');
   return String.raw`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
-<title>Cloudflare Tunnel Kit v${escapeAttribute(version)}</title><link rel="icon" type="image/png" href="/favicon.png">
+<title>Cloudflare Tool Kit v${escapeAttribute(version)}</title><link rel="icon" type="image/png" href="/favicon.png">
 <style>${styles}</style></head>
 <body class="shell-${options.shell === 'desktop' ? 'desktop' : 'browser'}">
 ${icons}
 <header class="topbar">
-  <div class="brand"><img class="logo" src="/logo.png" alt="" width="28" height="28"><b>Cloudflare Tunnel Kit</b><span class="ver">v${escapeAttribute(version)}</span></div>
-  <div class="service ${options.daemon ? 'on' : 'off'}" title="${options.daemon ? 'Tunnels keep running when this window closes.' : 'Tunnels stop when the terminal running cftunnel ui --foreground closes.'}"><i class="dot"></i>${options.daemon ? 'Background service' : 'Foreground mode'}</div>
+  <div class="brand"><img class="logo" src="/logo.png" alt="" width="28" height="28"><b>Cloudflare Tool Kit</b><span class="ver">v${escapeAttribute(version)}</span></div>
+  <div class="service ${options.daemon ? 'on' : 'off'}" title="${options.daemon ? 'Tunnels keep running when this window closes.' : 'Tunnels stop when the terminal running cftk ui --foreground closes.'}"><i class="dot"></i>${options.daemon ? 'Background service' : 'Foreground mode'}</div>
   <div class="top-actions">
     <button class="btn ghost" data-action="doctor" title="Run system checks"><svg class="i" aria-hidden="true"><use href="#i-activity"/></svg><span>System check</span></button>
     <button class="btn ghost" data-action="settings" title="Settings"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg><span>Settings</span></button>
@@ -61,7 +61,7 @@ ${icons}
       <div id="named-fields" class="hidden">
         <div class="field"><label for="f-tunnel">Public hostname</label><div class="affix"><input id="f-tunnel" name="tunnelName" placeholder="my-app" autocapitalize="off" spellcheck="false"><span>.</span><select name="accountId" id="account-select" aria-label="Domain"></select></div><input id="f-zone" class="hidden" name="zone" placeholder="example.com" aria-label="Domain" autocapitalize="off" spellcheck="false"><p class="hint" id="zone-hint">The subdomain is also the tunnel name. Each domain is a Cloudflare account. <a href="#" data-open-settings="accounts">Manage accounts</a></p></div>
       </div>
-      <div class="field"><label for="f-url">Local application URL</label><input id="f-url" name="localUrl" required value="http://127.0.0.1:8000"><p class="hint">The app must be running when the tunnel starts. Custom domains also take ssh://127.0.0.1:22, rdp://… or tcp://127.0.0.1:5432; visitors reach those with <code>cftunnel connect</code>.</p></div>
+      <div class="field"><label for="f-url">Local application URL</label><input id="f-url" name="localUrl" required value="http://127.0.0.1:8000"><p class="hint">The app must be running when the tunnel starts. Custom domains also take ssh://127.0.0.1:22, rdp://… or tcp://127.0.0.1:5432; visitors reach those with <code>cftk connect</code>.</p></div>
       <div class="field" id="quick-protect"><label for="f-emails">Only these people can open it <span class="optional">optional</span></label><input id="f-emails" name="allowedEmails" placeholder="alice@example.com, *@company.com" autocapitalize="off" spellcheck="false"><p class="hint">Visitors confirm a one-time PIN sent to their email. Leave empty for a public URL. Needs cloudflared 2026.9.2 or newer.</p></div>
       <details class="advanced" id="advanced"><summary>Advanced</summary>
         <div class="field"><label for="f-host-header">Host header <span class="optional">optional</span></label><input id="f-host-header" name="o_httpHostHeader" placeholder="myapp.test" autocapitalize="off" spellcheck="false"><p class="hint">For dev servers that reject unknown hosts: Vite, Valet, Herd, Docker.</p></div>
@@ -111,7 +111,7 @@ ${icons}
 </section></div>
 
 <div id="settings" class="drawer" aria-hidden="true"><div class="drawer-overlay" data-close-settings></div><section class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
-  <div class="drawer-head"><div><h2 id="settings-title">Settings</h2><p class="muted">${options.daemon ? 'Saved on this machine and applied by the background service.' : 'Foreground mode: tunnels stop when this terminal closes. Run cftunnel daemon start to keep them running.'}</p></div><button class="close" data-close-settings aria-label="Close settings"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+  <div class="drawer-head"><div><h2 id="settings-title">Settings</h2><p class="muted">${options.daemon ? 'Saved on this machine and applied by the background service.' : 'Foreground mode: tunnels stop when this terminal closes. Run cftk daemon start to keep them running.'}</p></div><button class="close" data-close-settings aria-label="Close settings"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <nav class="tabs" id="settings-tabs" role="tablist"></nav>
   <div class="drawer-body" id="settings-body" role="tabpanel">Loading…</div>
 </section></div>
@@ -552,14 +552,14 @@ function connectorsHtml(id){const c=connectorsCache[id];
   if(c.loading)return '';
   if(c.error)return '<div class="kv"><span>Connectors</span><span class="hint">Could not read them: '+esc(c.error)+'</span></div>';
   const rows=c.list.map(x=>'<b>'+(x.here?'This computer':'Another machine')+'</b> · '+x.connections+' connection'+(x.connections===1?'':'s')+(x.colos.length?' <span class="hint">('+esc(x.colos.join(', '))+')</span>':'')+(x.here?'':' <span class="hint">'+esc([x.arch,x.version&&('cloudflared '+x.version),x.originIp].filter(Boolean).join(' · '))+'</span>'));
-  const hint=c.list.some(x=>!x.here)?'Cloudflare spreads requests over every connector.':'Keep the hostname up while this computer sleeps: run a second connector with <code>cftunnel replica</code>.';
+  const hint=c.list.some(x=>!x.here)?'Cloudflare spreads requests over every connector.':'Keep the hostname up while this computer sleeps: run a second connector with <code>cftk replica</code>.';
   return '<div class="kv"><span>Connectors</span><span>'+(rows.length?rows.join('<br>'):'<span class="hint">None running.</span>')+'<br><span class="hint">'+hint+'</span></span></div>'}
 function networkHtml(id){const n=networkCache[id];
   if(!n){networkCache[id]={loading:true};api('/api/projects/'+encodeURIComponent(id)+'/network').then(r=>{networkCache[id]={routes:(r.routes||[]).concat((r.hostnames||[]).map(h=>({network:h.hostname,comment:h.comment})))}},e=>{networkCache[id]={error:e.message}}).finally(()=>{if(openDetails.has(id))renderDetails(id)});return ''}
   if(n.loading)return '';
   if(n.error)return '<div class="kv"><span>Network routes</span><span class="hint">Could not read them: '+esc(n.error)+'</span></div>';
   if(!n.routes.length)return '';
-  return '<div class="kv"><span>Network routes</span><span>'+n.routes.map(r=>'<code>'+esc(r.network)+'</code>'+(r.comment?' <span class="hint">'+esc(r.comment)+'</span>':'')).join('<br>')+'<br><span class="hint">Reachable by devices signed in to WARP. Change them with <code>cftunnel network</code>.</span></span></div>'}
+  return '<div class="kv"><span>Network routes</span><span>'+n.routes.map(r=>'<code>'+esc(r.network)+'</code>'+(r.comment?' <span class="hint">'+esc(r.comment)+'</span>':'')).join('<br>')+'<br><span class="hint">Reachable by devices signed in to WARP. Change them with <code>cftk network</code>.</span></span></div>'}
 const trafficCache={};
 function trafficHtml(id){const t=trafficCache[id];const button='<button type="button" class="btn secondary sm" data-action="traffic" data-project="'+esc(id)+'"'+(t&&t.loading?' disabled':'')+'>'+(t&&t.loading?'<span class="spinner" aria-hidden="true"></span>Loading…':t&&t.data?'Refresh':'Show traffic (24h)')+'</button>';
   if(!t||(!t.data&&!t.error))return '<div class="traffic"><div class="traffic-head"><b>Traffic</b>'+button+'</div><span class="hint">Requests, errors and data for this hostname, from Cloudflare. Needs an API token with Analytics → Read.</span></div>';
@@ -651,7 +651,7 @@ async function loadEditAccess(id){const f=q('#edit-form'),input=f.accessEmails,h
     input.value=editAccess.emails;input.disabled=!a.available;
     hint.textContent=a.available?'Only these people can open the hostname, after a one-time PIN sent by email. Leave empty, with no service token ticked, to make it public.':a.reason;
     if(a.available&&clients.length)box.innerHTML='<p class="hint" style="margin-top:var(--sp-2)">Service tokens allowed (CI and other machines send CF-Access-Client-Id/Secret):</p>'+clients.map(c=>'<label class="check-line"><input type="checkbox" name="accessClient" value="'+esc(c.id)+'"'+((a.clients||[]).includes(c.id)?' checked':'')+'><span>'+esc(c.name)+'<br><span class="hint">'+esc(c.id)+(c.expiresAt?' · expires '+esc(String(c.expiresAt).slice(0,10)):'')+'</span></span></label>').join('');
-    else if(a.available)box.innerHTML='<p class="hint" style="margin-top:var(--sp-2)">No service tokens yet. Create one with <code>cftunnel access token create NAME</code>.</p>';
+    else if(a.available)box.innerHTML='<p class="hint" style="margin-top:var(--sp-2)">No service tokens yet. Create one with <code>cftk access token create NAME</code>.</p>';
   }catch(err){if(editId===id)hint.textContent=err.message}}
 /** Applies Access changes after the project itself was saved. Returns warnings to show. */
 async function saveEditAccess(id){const f=q('#edit-form');if(!editAccess||editAccess.id!==id||!editAccess.available)return[];
@@ -703,7 +703,7 @@ async function loadQuota(button){const label=button&&button.innerHTML;if(button)
 function meter(used,limit,label){if(limit===undefined)return '<div class="meter-row"><span>'+esc(label)+'</span><span class="hint">'+used+' used</span></div>';
   const share=Math.min(1,used/limit),cls=used>=limit?'full':share>=0.8?'high':'';
   return '<div class="meter-row"><span>'+esc(label)+'</span><span class="meter '+cls+'" role="meter" aria-valuemin="0" aria-valuemax="'+limit+'" aria-valuenow="'+used+'" aria-label="'+esc(label)+'"><i style="width:'+Math.round(share*100)+'%"></i></span><b>'+used.toLocaleString()+' / '+limit.toLocaleString()+'</b></div>'}
-function rulesMeter(u,label){if(u.error)return '<div class="meter-row"><span>'+esc(label)+'</span><span class="hint">Could not read: '+esc(u.error)+'</span></div>';return meter(u.used,u.limit,label+(u.ours?' ('+u.ours+' by cftunnel)':''))}
+function rulesMeter(u,label){if(u.error)return '<div class="meter-row"><span>'+esc(label)+'</span><span class="hint">Could not read: '+esc(u.error)+'</span></div>';return meter(u.used,u.limit,label+(u.ours?' ('+u.ours+' by cftk)':''))}
 function quotaHtml(r){if(!r.accounts.length)return '<p class="hint">No custom-domain projects yet, so nothing uses Cloudflare limits.</p>';
   const feats=p=>[p.access&&'Access',p.offline&&'Offline page',p.noCache&&'No cache',p.waf&&'WAF'].filter(Boolean).map(f=>'<span class="badge">'+f+'</span>').join(' ')||'<span class="hint">—</span>';
   return r.accounts.map(a=>{let h='<div class="quota-account"><h3>'+esc(a.label)+'</h3>';

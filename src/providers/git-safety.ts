@@ -14,7 +14,7 @@ function sensitive(file: string): boolean {
   return name === 'cert.pem'
     || /[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i.test(name)
     || /\.(key|p12|pfx)$/i.test(name)
-    || file.split(/[\\/]/).includes('.cloudflare-tunnel-kit');
+    || file.split(/[\\/]/).some(part => part === '.cloudflare-tool-kit' || part === '.cloudflare-tunnel-kit');
 }
 
 export async function inspectGitSafety(candidate: string): Promise<GitSafetyResult> {
@@ -49,7 +49,7 @@ export async function applyLocalExclude(repository: string, rule: string): Promi
   const lines = content.split(/\r?\n/);
   if (lines.includes(rule)) return;
   const next = `${content}${content && !content.endsWith('\n') ? '\n' : ''}${rule}\n`;
-  const temporary = `${location}.cloudflare-tunnel-kit.tmp`;
+  const temporary = `${location}.cloudflare-tool-kit.tmp`;
   await writeFile(temporary, next, { encoding: 'utf8', mode: 0o600 });
   await rename(temporary, location);
 }

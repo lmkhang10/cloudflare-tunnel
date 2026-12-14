@@ -41,7 +41,7 @@ export class AccessManager {
     if (tunnel?.kind !== 'named' || !tunnel.hostname) return { ...base, available: false, reason: 'Cloudflare Access protects custom-domain projects. Quick Tunnels use email protection instead.' };
     if (!tunnel.accountId) return { ...base, available: false, reason: 'This project is not linked to a saved Cloudflare account.' };
     const account = this.store.getAccount(tunnel.accountId);
-    const reason = this.accounts.hasAccessToken(account.id) ? undefined : `Save an API token for ${account.label} first: cftunnel account token set ${account.id}`;
+    const reason = this.accounts.hasAccessToken(account.id) ? undefined : `Save an API token for ${account.label} first: cftk account token set ${account.id}`;
     return { ...base, available: !reason, reason, accountId: account.id, accountLabel: account.label };
   }
 
@@ -66,7 +66,7 @@ export class AccessManager {
     if (clients.length) {
       const known = new Set((await client.listClients()).map(item => item.id));
       const missing = clients.find(id => !known.has(id));
-      if (missing) throw new Error(`Service token ${missing} does not exist in this account. List them with \`cftunnel access tokens\`.`);
+      if (missing) throw new Error(`Service token ${missing} does not exist in this account. List them with \`cftk access tokens\`.`);
     }
     const warnings: string[] = [];
     let appId = tunnel.access?.hostname === tunnel.hostname ? tunnel.access.appId : undefined;
@@ -102,7 +102,7 @@ export class AccessManager {
     const tunnel = this.store.getTunnelForProject(projectId);
     if (!tunnel?.access || tunnel.access.hostname === tunnel.hostname) return undefined;
     try { await this.protect(projectId, {}); return undefined; }
-    catch (error) { return `Access protection did not move to ${tunnel.hostname}: ${message(error)} Run \`cftunnel access protect\` again.`; }
+    catch (error) { return `Access protection did not move to ${tunnel.hostname}: ${message(error)} Run \`cftk access protect\` again.`; }
   }
 
   /** Called when a project is deleted. Returns a warning when the application could not be removed. */
@@ -152,14 +152,14 @@ export class AccessManager {
 
   resolveAccountId(accountId?: string): string {
     const id = accountId || this.defaultAccountId() || (this.store.listAccounts().length === 1 ? this.store.listAccounts()[0].id : undefined);
-    if (!id) throw new Error('Choose a Cloudflare account with --account ID (see `cftunnel account list`).');
+    if (!id) throw new Error('Choose a Cloudflare account with --account ID (see `cftk account list`).');
     const accounts = this.store.listAccounts(); const wanted = id.trim().toLowerCase();
     const exact = accounts.find(account => account.id === id);
     if (exact) return exact.id;
-    // Also accept the label or a unique id prefix, as shown by `cftunnel account list`.
+    // Also accept the label or a unique id prefix, as shown by `cftk account list`.
     const matches = accounts.filter(account => account.label.toLowerCase() === wanted || (wanted.length >= 4 && account.id.startsWith(wanted)));
     if (matches.length === 1) return matches[0].id;
-    if (matches.length > 1) throw new Error(`"${id}" matches several accounts. Use the full id from \`cftunnel account list\`.`);
+    if (matches.length > 1) throw new Error(`"${id}" matches several accounts. Use the full id from \`cftk account list\`.`);
     return this.store.getAccount(id).id;
   }
 
@@ -167,7 +167,7 @@ export class AccessManager {
     const account = this.store.getAccount(this.resolveAccountId(accountId));
     if (!account.accountTag) throw new Error(`${account.label} has no Cloudflare account id in its certificate. Sign in to it again first.`);
     const token = this.accounts.accessToken(account.id);
-    if (!token) throw new Error(`Cloudflare Access needs an API token for ${account.label}. Create one with Access: Apps and Policies Edit and Access: Service Tokens Edit, then run \`cftunnel account token set ${account.id}\`.`);
+    if (!token) throw new Error(`Cloudflare Access needs an API token for ${account.label}. Create one with Access: Apps and Policies Edit and Access: Service Tokens Edit, then run \`cftk account token set ${account.id}\`.`);
     return { account, client: this.clientFor(token, account.accountTag) };
   }
 
@@ -183,7 +183,7 @@ export class AccessManager {
   private clientIds(raw: unknown): string[] {
     const values = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [];
     const ids = [...new Set(values.map(value => String(value ?? '').trim().toLowerCase()).filter(Boolean))];
-    const bad = ids.find(id => !UUID.test(id)); if (bad) throw new Error(`"${bad}" is not a service token id. List them with \`cftunnel access tokens\`.`);
+    const bad = ids.find(id => !UUID.test(id)); if (bad) throw new Error(`"${bad}" is not a service token id. List them with \`cftk access tokens\`.`);
     if (ids.length > 50) throw new Error('At most 50 service tokens can be allowed.');
     return ids;
   }

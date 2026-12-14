@@ -55,6 +55,6 @@ test('lists a running TCP project with its connect command instead of a web URL'
   store.saveSession({ projectId: project.id, processKey: 'named:x', state: 'running' });
   const service = new TunnelKitService({ store, supervisor: { status: () => ({ state: 'running', logs: '' }) }, quickWorkflow: {}, namedWorkflow: {}, cloudflare: {} });
   const [row] = await service.listProjects();
-  assert.deepEqual([row.transport, row.connect, row.publicUrl], ['ssh', 'cftunnel connect ssh.example.com', undefined]);
+  assert.deepEqual([row.transport, row.connect, row.publicUrl], ['ssh', 'cftk connect ssh.example.com', undefined]);
   db.close(); await rm(root, { recursive: true, force: true });
 });

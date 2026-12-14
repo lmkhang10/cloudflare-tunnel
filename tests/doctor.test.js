@@ -54,7 +54,7 @@ test('reports Cloudflare-side drift with a fix', async () => {
     access: { checkToken: async () => undefined, remoteCheck: async () => ({ appFound: false, sameApp: false, managed: false }), listClients: async () => ({ clients: [{ id: 'tok1', name: 'ci', expiresAt: '2026-12-20T00:00:00Z', projects: [h.project.id] }] }) },
     alerts: { checkToken: async () => undefined, status: async () => ({ remote: { policyFound: false } }) },
   }));
-  assert.equal(find(checks, 'Tunnel').state, 'failed'); assert.match(find(checks, 'Tunnel').fix, /cftunnel retry/);
+  assert.equal(find(checks, 'Tunnel').state, 'failed'); assert.match(find(checks, 'Tunnel').fix, /cftk retry/);
   assert.equal(find(checks, 'DNS').state, 'failed'); assert.match(find(checks, 'DNS').fix, /--replace-dns/);
   assert.equal(find(checks, 'Local service').state, 'failed');
   assert.equal(find(checks, 'Access').state, 'failed'); assert.match(find(checks, 'Access').detail, /public/);

@@ -11,7 +11,7 @@ test('terminal wizard presents the four primary English choices', () => {
   assert.match(output, /Check system requirements/);
 });
 
-test('bare cftunnel offers the app, the browser dashboard, and the terminal wizard', () => {
+test('bare cftk offers the app, the browser dashboard, and the terminal wizard', () => {
   const output = launcherMenu();
   assert.match(output, /1\. Open the app \(menu bar icon \+ window\)/);
   assert.match(output, /2\. Open the dashboard in your browser/);
@@ -41,7 +41,7 @@ test('CLI help documents configurable loopback UI ports', async () => {
   });
   assert.equal(result.code, 0);
   assert.match(result.output, /--port PORT/);
-  assert.match(result.output, /CLOUDFLARE_TUNNEL_KIT_UI_PORT/);
+  assert.match(result.output, /CLOUDFLARE_TOOL_KIT_UI_PORT/);
 });
 
 import { mkdtemp, rm } from 'node:fs/promises';

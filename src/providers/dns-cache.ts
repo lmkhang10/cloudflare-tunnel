@@ -20,7 +20,7 @@ export async function flushDnsCache(options: { platform?: NodeJS.Platform; run?:
   const run = options.run ?? ((executable, args) => runCommand({ executable, args, timeoutMs: 120_000 }));
   const manual = manualFlushCommand(platform);
   let result: CommandResult;
-  if (platform === 'darwin') result = await run('/usr/bin/osascript', ['-e', `do shell script ${JSON.stringify(MACOS_FLUSH.join(' && '))} with prompt "Cloudflare Tunnel Kit wants to clear the DNS cache." with administrator privileges`]);
+  if (platform === 'darwin') result = await run('/usr/bin/osascript', ['-e', `do shell script ${JSON.stringify(MACOS_FLUSH.join(' && '))} with prompt "Cloudflare Tool Kit wants to clear the DNS cache." with administrator privileges`]);
   else if (platform === 'win32') result = await run('ipconfig', ['/flushdns']);
   else throw Object.assign(new Error(`Clearing the DNS cache from the app is not supported on this system. Run: ${manual}`), { code: 'DNS_FLUSH_UNSUPPORTED', command: manual });
   if (result.exitCode === 0) return { flushed: true, detail: 'The DNS cache was cleared.' };

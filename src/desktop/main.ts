@@ -7,7 +7,7 @@ import { spawnDetached } from '../daemon/client.js';
 import { trayIconPng } from './icon.js';
 import { logoPath } from './bundle.js';
 
-const dataDir = process.env.CLOUDFLARE_TUNNEL_KIT_DATA_DIR ?? '';
+const dataDir = process.env.CLOUDFLARE_TOOL_KIT_DATA_DIR ?? process.env.CLOUDFLARE_TUNNEL_KIT_DATA_DIR ?? '';
 const nodePath = process.env.CFTUNNEL_NODE ?? 'node';
 const cliPath = process.env.CFTUNNEL_CLI ?? '';
 const REFRESH_MS = 4_000;
@@ -59,10 +59,10 @@ function syncDock(): void {
 }
 
 async function openWindow(tab?: string): Promise<void> {
-  if (!daemon && !await ensureDaemon()) { dialog.showErrorBox('Cloudflare Tunnel Kit', 'The background service could not be started. Run `cftunnel daemon start` in a terminal for details.'); return; }
+  if (!daemon && !await ensureDaemon()) { dialog.showErrorBox('Cloudflare Tool Kit', 'The background service could not be started. Run `cftk daemon start` in a terminal for details.'); return; }
   const url = `${daemon!.url}/?shell=desktop${tab ? `&settings=${encodeURIComponent(tab)}` : ''}`;
   if (!mainWindow || mainWindow.isDestroyed()) {
-    mainWindow = new BrowserWindow({ icon: logoPath(), width: 1120, height: 780, minWidth: 420, minHeight: 520, title: 'Cloudflare Tunnel Kit', show: false, backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e1014' : '#f5f6f8', webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    mainWindow = new BrowserWindow({ icon: logoPath(), width: 1120, height: 780, minWidth: 420, minHeight: 520, title: 'Cloudflare Tool Kit', show: false, backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e1014' : '#f5f6f8', webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } });
     mainWindow.on('close', event => { if (!quitting) { event.preventDefault(); mainWindow?.hide(); } });
     mainWindow.on('show', syncDock); mainWindow.on('hide', syncDock);
     mainWindow.once('ready-to-show', () => mainWindow?.show());
@@ -125,7 +125,7 @@ function renderMenu(): void {
   if (key === lastMenuKey) return;
   lastMenuKey = key;
   tray.setImage(running.length ? icons.running : icons.idle);
-  tray.setToolTip(daemon ? `Cloudflare Tunnel Kit — ${running.length} of ${snapshot.projects.length} tunnels running` : 'Cloudflare Tunnel Kit — background service stopped');
+  tray.setToolTip(daemon ? `Cloudflare Tool Kit — ${running.length} of ${snapshot.projects.length} tunnels running` : 'Cloudflare Tool Kit — background service stopped');
   const project = (item: any): MenuItemConstructorOptions => {
     const isRunning = item.status === 'Running';
     const target = item.publicUrl as string | undefined;
@@ -155,7 +155,7 @@ function renderMenu(): void {
     { label: 'Start all', enabled: running.length < snapshot.projects.length, click: () => act('Start all', () => api('POST', '/api/projects/start-all')) },
     { label: 'Stop all', enabled: running.length > 0, click: () => act('Stop all', () => api('POST', '/api/projects/stop-all')) },
     { type: 'separator' },
-    { label: 'Open Cloudflare Tunnel Kit…', click: () => void openWindow() },
+    { label: 'Open Cloudflare Tool Kit…', click: () => void openWindow() },
     { label: 'Settings…', click: () => void openWindow('general') },
     { label: 'Open in browser', click: () => void shell.openExternal(daemon!.url) },
     { type: 'separator' },
@@ -164,7 +164,7 @@ function renderMenu(): void {
       ? updates.installKind === 'global'
         ? { label: updates.installing ? `Installing ${updates.latest}…` : `Install update ${updates.latest} and restart`, enabled: !updates.installing, click: () => act('Update', () => api('POST', '/api/updates/install')) }
         : { label: `Update ${updates.latest} available…`, click: () => void openWindow('updates') }
-      : { label: 'Check for updates', click: () => act('Update check', async () => { const state = await api('POST', '/api/updates/check'); if (!state.available) notify('Cloudflare Tunnel Kit', `You are on the latest version (${state.current}).`); }) },
+      : { label: 'Check for updates', click: () => act('Update check', async () => { const state = await api('POST', '/api/updates/check'); if (!state.available) notify('Cloudflare Tool Kit', `You are on the latest version (${state.current}).`); }) },
     { type: 'separator' },
     { label: 'Built by Field Tech Vietnam · field.vn', click: () => void shell.openExternal('https://field.vn') },
     { type: 'separator' },
@@ -185,7 +185,7 @@ if (dataDir) app.setPath('userData', path.join(dataDir, 'desktop-profile'));
 // app.quit() is ignored before "ready"; exit so a second launch never shows a second icon.
 if (!app.requestSingleInstanceLock()) app.exit(0);
 else {
-  app.setName('Cloudflare Tunnel Kit');
+  app.setName('Cloudflare Tool Kit');
   app.on('second-instance', (_event, argv) => { if (argv.includes('--open-window')) void openWindow(); });
   // The tray keeps running with no windows open.
   app.on('window-all-closed', () => undefined);
@@ -194,7 +194,7 @@ else {
   app.whenReady().then(async () => {
     if (process.platform === 'darwin') { app.dock?.setIcon(logoPath()); app.dock?.hide(); }
     tray = new Tray(icons.idle);
-    tray.setToolTip('Cloudflare Tunnel Kit');
+    tray.setToolTip('Cloudflare Tool Kit');
     await ensureDaemon();
     await refresh();
     setInterval(() => void refresh(), REFRESH_MS);

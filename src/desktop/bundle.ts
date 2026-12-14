@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { runCommand } from '../providers/command-runner.js';
 import { desktopMainPath, ELECTRON_VERSION } from './runtime.js';
 
-export const APP_NAME = 'Cloudflare Tunnel Kit';
+export const APP_NAME = 'Cloudflare Tool Kit';
 export const APP_BUNDLE_ID = 'vn.cftunnel.app';
 
 type Runner = (executable: string, args: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
@@ -13,6 +13,16 @@ export interface BundleConfig { version: string; electron: string; main: string;
 
 export function logoPath(): string { return fileURLToPath(new URL('../../assets/logo.png', import.meta.url)); }
 export function appBundlePath(home = os.homedir()): string { return path.join(home, 'Applications', `${APP_NAME}.app`); }
+/** The app from before the rename to Cloudflare Tool Kit. */
+export function legacyAppBundlePath(home = os.homedir()): string { return path.join(home, 'Applications', 'Cloudflare Tunnel Kit.app'); }
+
+/** Removes the app from before the rename, only when its config shows this tool built it. Returns whether it did. */
+export function removeLegacyAppBundle(home = os.homedir()): boolean {
+  const legacy = legacyAppBundlePath(home);
+  if (!existsSync(legacy) || !readBundleConfig(legacy)) return false;
+  rmSync(legacy, { recursive: true, force: true });
+  return true;
+}
 export function appBundleBinary(bundle = appBundlePath()): string { return path.join(bundle, 'Contents', 'MacOS', 'Electron'); }
 
 /** The bundle records where node, the CLI, and the data folder live, because Dock launches get no environment. */
@@ -27,7 +37,7 @@ export function bundleIsCurrent(config: Omit<BundleConfig, 'main' | 'electron'>,
 }
 
 /**
- * Builds ~/Applications/Cloudflare Tunnel Kit.app from the downloaded Electron runtime, so the app has its own name,
+ * Builds ~/Applications/Cloudflare Tool Kit.app from the downloaded Electron runtime, so the app has its own name,
  * icon, and Dock identity ("Keep in Dock" then launches this app, not a bare Electron).
  * The Electron copy is an APFS clone when possible, so it takes almost no extra disk space.
  */
@@ -80,14 +90,14 @@ async function prepareAppBundle(source: string, target: string, bundleConfig: Om
   mkdirSync(appDir, { recursive: true });
   const config: BundleConfig = { ...bundleConfig, electron: ELECTRON_VERSION, main: desktopMainPath() };
   writeFileSync(path.join(appDir, 'config.json'), JSON.stringify(config, null, 2));
-  writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cloudflare-tunnel-kit-desktop', productName: APP_NAME, version: bundleConfig.version, type: 'module', main: 'main.js' }, null, 2));
+  writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cloudflare-tool-kit-desktop', productName: APP_NAME, version: bundleConfig.version, type: 'module', main: 'main.js' }, null, 2));
   writeFileSync(path.join(appDir, 'main.js'), [
     "import { readFileSync } from 'node:fs';",
     "import { pathToFileURL } from 'node:url';",
     "const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));",
     'process.env.CFTUNNEL_NODE ??= config.nodePath;',
     'process.env.CFTUNNEL_CLI ??= config.cliPath;',
-    'process.env.CLOUDFLARE_TUNNEL_KIT_DATA_DIR ??= config.dataDir;',
+    'process.env.CLOUDFLARE_TOOL_KIT_DATA_DIR ??= config.dataDir;',
     'await import(pathToFileURL(config.main).href);',
     '',
   ].join('\n'));

@@ -70,7 +70,7 @@ function desktopAvailable(data) {
   return boot.shell === 'desktop' || Boolean(data.capabilities?.desktopInstalled);
 }
 
-const installDesktopHint = '<p class="hint">Run <code>cftunnel tray</code> to install and open the desktop app.</p>';
+const installDesktopHint = '<p class="hint">Run <code>cftk tray</code> to install and open the desktop app.</p>';
 
 async function generalSettings(data) {
   let service;
@@ -87,7 +87,7 @@ async function generalSettings(data) {
     service = settingsGroup('Background service', portField + login
       +'<details class="settings-service-actions"><summary>Service actions</summary><p class="hint">Stopping the service disconnects all running tunnels.</p><button class="btn danger sm" data-service="shutdown">Stop the service</button></details>');
   } else {
-    service = settingsGroup('Foreground session', '<p class="hint">Run <code>cftunnel daemon start</code> to manage a background service and its startup settings.</p>');
+    service = settingsGroup('Foreground session', '<p class="hint">Run <code>cftk daemon start</code> to manage a background service and its startup settings.</p>');
   }
   const desktopKeys = [
     ...(boot.daemon ? ['trayEnabled', 'openWindowOnLaunch'] : []),
@@ -138,7 +138,7 @@ async function updateSettingsPanel(data) {
   if (state.available && !canInstall && state.installCommand) {
     release += '<p class="hint">Update from the terminal with <code>'+esc(state.installCommand)+'</code>.</p>';
   }
-  return settingsGroup('Cloudflare Tunnel Kit', release)
+  return settingsGroup('Cloudflare Tool Kit', release)
     +(boot.daemon ? settingsGroup('Automatic updates', settingsFields(data, [
       'checkForUpdates', 'updateCheckIntervalHours', ...(canInstall ? ['autoInstallUpdates'] : []),
     ])+(state.installKind === 'local' ? '<p class="hint">Automatic installation is available for global npm installs.</p>' : '')) : '');
@@ -201,7 +201,7 @@ function accountButtons(account) {
 function accessHint(account) {
   return account.accessReady
     ? '<p class="hint">Cloudflare Access: API token saved. Protect a custom domain from its Edit panel.</p>'
-    : '<p class="hint">Cloudflare Access: no API token. Run <code>cftunnel account token set '+esc(account.id)+'</code> to protect custom domains.</p>';
+    : '<p class="hint">Cloudflare Access: no API token. Run <code>cftk account token set '+esc(account.id)+'</code> to protect custom domains.</p>';
 }
 
 /** Alerts are set up from the terminal because the Telegram bot token is part of the webhook URL. */
@@ -209,7 +209,7 @@ function alertsHint(account) {
   const chat = account.alerts ? String(account.alerts.chatId) : '';
   return account.alerts
     ? '<p class="hint">Tunnel health alerts: on, sent by Cloudflare to Telegram chat '+esc(chat.startsWith('@') || chat.length <= 4 ? chat : '…'+chat.slice(-4))+'.</p>'
-    : '<p class="hint">Tunnel health alerts: off. Run <code>cftunnel alerts telegram --account '+esc(account.id)+'</code> to get Healthy/Down changes in Telegram, even when this computer is off.</p>';
+    : '<p class="hint">Tunnel health alerts: off. Run <code>cftk alerts telegram --account '+esc(account.id)+'</code> to get Healthy/Down changes in Telegram, even when this computer is off.</p>';
 }
 
 async function checkAlerts(id, card) {
@@ -218,7 +218,7 @@ async function checkAlerts(id, card) {
   try {
     const s = await api('/api/accounts/'+encodeURIComponent(id)+'/alerts');
     box.textContent = s.remoteError ? 'Could not check Cloudflare: '+s.remoteError
-      : s.remote && !s.remote.policyFound ? 'Cloudflare no longer has this alert. Run cftunnel alerts telegram again.'
+      : s.remote && !s.remote.policyFound ? 'Cloudflare no longer has this alert. Run cftk alerts telegram again.'
       : 'Cloudflare has the alert. Last delivered: '+(s.remote?.lastSuccess || 'not yet')+(s.remote?.lastFailure ? '. Last failure: '+s.remote.lastFailure : '')+'.';
   } catch (error) { box.textContent = error.message; }
 }
@@ -233,7 +233,7 @@ async function showAccessClients(id, card) {
       +(c.expiresAt ? ' · expires '+esc(String(c.expiresAt).slice(0, 10)) : '')+(c.projects.length ? ' · used by '+c.projects.length+' project(s)' : '')+'</span></span>'
       +'<button class="btn danger sm" data-account="revoke-client" data-id="'+esc(id)+'" data-client="'+esc(c.id)+'">Revoke</button></div>').join('')
       : '<p class="hint">No service tokens yet.</p>')
-      +'<p class="hint">Create or rotate tokens with <code>cftunnel access token create NAME</code>; the secret is shown once in the terminal.</p>';
+      +'<p class="hint">Create or rotate tokens with <code>cftk access token create NAME</code>; the secret is shown once in the terminal.</p>';
   } catch (error) { box.innerHTML = '<p class="hint">'+esc(error.message)+'</p>'; }
 }
 
@@ -427,7 +427,7 @@ function waitForUpdatedService(previousPid, deadline = Date.now() + 45_000) {
       if (health?.daemon && health.pid !== previousPid) { location.reload(); return; }
     } catch { /* The daemon briefly stops during an update. */ }
     if (Date.now() < deadline) waitForUpdatedService(previousPid, deadline);
-    else toast('The service did not return at this address. Run cftunnel daemon status to find it.', 'error', 12000);
+    else toast('The service did not return at this address. Run cftk daemon status to find it.', 'error', 12000);
   }, 1000);
 }
 

@@ -1,12 +1,12 @@
 <p align="center"><a href="https://field.vn"><img src="https://raw.githubusercontent.com/lmkhang10/cloudflare-tunnel/main/assets/logo.png" width="96" height="96" alt="Field Tech Vietnam logo"></a></p>
 
-# Cloudflare Tunnel Kit
+# Cloudflare Tool Kit
 
-Expose local projects through Cloudflare Tunnel from a menu bar app, a browser dashboard, or the terminal. Tunnels run in a background service, so they keep running after you close the terminal.
+Cloudflare for your own projects, from a menu bar app, a browser dashboard or the terminal. **Cloudflare Tunnel is the main feature**: expose a local app on a temporary URL or your own domain, kept running by a background service. Around it, the kit manages the Cloudflare features those apps need: Access logins, WAF presets, caching, offline pages, traffic numbers, alerts and private networks over WARP.
 
 Built and maintained by [Field Tech Vietnam](https://field.vn).
 
-![Cloudflare Tunnel Kit dashboard](https://raw.githubusercontent.com/lmkhang10/cloudflare-tunnel/main/images/demo.png)
+![Cloudflare Tool Kit dashboard](https://raw.githubusercontent.com/lmkhang10/cloudflare-tunnel/main/images/demo.png)
 
 ## Features
 
@@ -20,13 +20,29 @@ Built and maintained by [Field Tech Vietnam](https://field.vn).
 - **Works with dev servers**: set the Host header, the local TLS server name, or allow `myapp.test` / `host.docker.internal` origins (Vite, Valet, Herd, Docker).
 - **Share privately**: limit a Quick Tunnel to listed emails or `*@company.com` with a one-time PIN (cloudflared 2026.9.2+).
 - **Cloudflare Access** for custom domains: an email PIN login in front of the hostname, and service tokens for CI and other machines.
-- **SSH, RDP and other TCP services** over a custom domain, reached with `cftunnel connect`.
+- **SSH, RDP and other TCP services** over a custom domain, reached with `cftk connect`.
 - **Private networks over WARP**: route a home or office range (a NAS, a router, a database) through a tunnel.
 - **WAF presets** for custom domains: block vulnerability scanners, allow only some countries, and limit login attempts, within the Free plan's rule limits.
 - **Offline page, no-cache switch and traffic numbers** for custom domains: your own "back soon" page instead of a Cloudflare error while the tunnel is down, a switch that stops Cloudflare caching a hostname while you develop, and requests, errors and data per hostname from Cloudflare's analytics.
 - **Health alerts in Telegram** from Cloudflare itself, so they arrive even when this computer is asleep or off.
 - **Doctor with one-click repairs**: checks this computer and what was set up in Cloudflare, and the dashboard fixes most problems it finds with one button.
-- **Scriptable CLI**: `cftunnel list`, `cftunnel url` (with a QR code for phones), `cftunnel logs -f`; commands find the project from the current folder.
+- **Scriptable CLI**: `cftk list`, `cftk url` (with a QR code for phones), `cftk logs -f`; commands find the project from the current folder.
+
+## Renamed from Cloudflare Tunnel Kit
+
+Until 0.3.x this was **Cloudflare Tunnel Kit** (`cloudflare-tunnel-kit` on npm). It now covers more of Cloudflare than tunnels, so 0.4.0 is **Cloudflare Tool Kit** (`cloudflare-tool-kit`), and the command is **`cftk`**. To switch:
+
+```bash
+npm uninstall --global cloudflare-tunnel-kit
+npm install --global cloudflare-tool-kit
+cftk daemon restart
+```
+
+- `cftunnel` and `cf-tunnel` still work as other names for `cftk`, so scripts keep running.
+- Your projects, accounts and tokens carry over: the first run after the background service stops moves the data folder to `cloudflare-tool-kit` and leaves a link at the old path.
+- `CLOUDFLARE_TUNNEL_KIT_DATA_DIR` and `CLOUDFLARE_TUNNEL_KIT_UI_PORT` still work; the new names are `CLOUDFLARE_TOOL_KIT_*`.
+- Launch at login is pointed at the new install the next time the service starts. `cftk tray` builds `Cloudflare Tool Kit.app` and removes the old app; keep the new one in the Dock.
+- Rules, Workers and routes the kit created in Cloudflare keep their `cftunnel:` names, so it still recognizes them.
 
 ## Requirements
 
@@ -36,15 +52,15 @@ Built and maintained by [Field Tech Vietnam](https://field.vn).
 ## Install
 
 ```bash
-npm install --global cloudflare-tunnel-kit
+npm install --global cloudflare-tool-kit
 ```
 
-This adds two commands, `cftunnel` and `cf-tunnel`.
+This adds the command `cftk`, plus `cftunnel` and `cf-tunnel` as other names for it.
 
 ## Quick start
 
 ```bash
-cftunnel
+cftk
 ```
 
 Then choose how to open it:
@@ -57,23 +73,23 @@ Then choose how to open it:
 
 In the app, click **New tunnel** and pick **Quick Tunnel** or **Custom domain**. Your local app must be running at the URL you enter.
 
-The first time you choose the app, it downloads its runtime (about 100 MB). On macOS it also creates `~/Applications/Cloudflare Tunnel Kit.app`. Open it once, then right-click its Dock icon and choose **Options → Keep in Dock**.
+The first time you choose the app, it downloads its runtime (about 100 MB). On macOS it also creates `~/Applications/Cloudflare Tool Kit.app`. Open it once, then right-click its Dock icon and choose **Options → Keep in Dock**.
 
 ## Cloudflare accounts
 
 Custom domains need a Cloudflare account. Open **Settings → Accounts** to connect one, or use the CLI:
 
 ```bash
-cftunnel account import --all      # copy existing ~/.cloudflared/cert.pem* files
-cftunnel account login --label work
-cftunnel account list
+cftk account import --all      # copy existing ~/.cloudflared/cert.pem* files
+cftk account login --label work
+cftk account list
 ```
 
 Signing in never replaces `~/.cloudflared/cert.pem`. When you create a tunnel, choose the account that manages the hostname's domain. Commands that take an account accept its id, its label, or the first few characters of its id.
 
 ### The API token
 
-Tunnels and DNS only need the certificate from `cftunnel account login`. The features below also need an [API token](https://dash.cloudflare.com/profile/api-tokens), because the certificate's own token cannot manage Access, Workers, Cache Rules, analytics or notifications. Create one **Custom token** per account with the permissions of the features you use:
+Tunnels and DNS only need the certificate from `cftk account login`. The features below also need an [API token](https://dash.cloudflare.com/profile/api-tokens), because the certificate's own token cannot manage Access, Workers, Cache Rules, analytics or notifications. Create one **Custom token** per account with the permissions of the features you use:
 
 | Feature | Account permissions | Zone permissions |
 | --- | --- | --- |
@@ -88,9 +104,9 @@ Tunnels and DNS only need the certificate from `cftunnel account login`. The fea
 Under **Zone Resources**, include the zones of your custom domains (or all zones). Then save the token:
 
 ```bash
-cftunnel account token set work      # asks for the token without showing it, then checks each feature
-cftunnel account token status work   # ✓ or ✗ for each feature
-cftunnel account token clear work
+cftk account token set work      # asks for the token without showing it, then checks each feature
+cftk account token status work   # ✓ or ✗ for each feature
+cftk account token clear work
 ```
 
 The token is read from the terminal, never from the dashboard, and kept in an owner-only file next to the account's certificate. `CLOUDFLARE_API_TOKEN` takes precedence when set. `token status` only reads from Cloudflare, so a token that can read but not edit something still shows ✓ there; the first change you make tells you which permission is missing.
@@ -103,45 +119,45 @@ A custom domain is public by default. Cloudflare Access puts a login in front of
 2. Give the account's [API token](#the-api-token) the account permissions **Access: Apps and Policies → Edit** and **Access: Service Tokens → Edit**, and save it.
 
 ```bash
-cftunnel account token set work
-cftunnel access protect myapp --allow-email "alice@example.com,*@company.com"
-cftunnel access status myapp
-cftunnel access off myapp
+cftk account token set work
+cftk access protect myapp --allow-email "alice@example.com,*@company.com"
+cftk access status myapp
+cftk access off myapp
 ```
 
 CI jobs and other machines skip the login page with a service token, sent as the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers:
 
 ```bash
-cftunnel access token create github-actions        # prints the secret once; it is never saved
-cftunnel access protect myapp --allow-token <TOKEN_ID>
-cftunnel access tokens                             # ids, expiry, and which projects allow each one
-cftunnel access token rotate <TOKEN_ID>            # the old secret stops working at once
-cftunnel access token revoke <TOKEN_ID>            # removes it from projects first
+cftk access token create github-actions        # prints the secret once; it is never saved
+cftk access protect myapp --allow-token <TOKEN_ID>
+cftk access tokens                             # ids, expiry, and which projects allow each one
+cftk access token rotate <TOKEN_ID>            # the old secret stops working at once
+cftk access token revoke <TOKEN_ID>            # removes it from projects first
 ```
 
-In the dashboard, **Edit** on a custom-domain project sets the allowed emails and ticks service tokens, and **Settings → Accounts → Service tokens** lists and revokes them. Creating and rotating tokens stay in the terminal so their secrets never pass through the local web service. cftunnel only edits Access applications it created (named `cftunnel: <hostname>`); it moves protection when the hostname changes and removes it when the project is deleted.
+In the dashboard, **Edit** on a custom-domain project sets the allowed emails and ticks service tokens, and **Settings → Accounts → Service tokens** lists and revokes them. Creating and rotating tokens stay in the terminal so their secrets never pass through the local web service. cftk only edits Access applications it created (named `cftunnel: <hostname>`); it moves protection when the hostname changes and removes it when the project is deleted.
 
 ## SSH, RDP and other TCP services
 
 A custom domain can carry a TCP service instead of a website, without Spectrum (which the Free plan does not include). Create it with an `ssh://`, `rdp://`, `smb://` or `tcp://HOST:PORT` local URL, and protect it with Access so only you can connect:
 
 ```bash
-cftunnel create --url ssh://127.0.0.1:22 --name box --hostname ssh.example.com
-cftunnel access protect box --allow-email you@example.com
+cftk create --url ssh://127.0.0.1:22 --name box --hostname ssh.example.com
+cftk access protect box --allow-email you@example.com
 ```
 
 On the computer you connect from (it needs `cloudflared` and this CLI):
 
 ```bash
-cftunnel connect ssh.example.com --port 2222    # then: ssh -p 2222 you@127.0.0.1
-cftunnel connect ssh.example.com --ssh-config   # or add a ProxyCommand entry and run plain `ssh ssh.example.com`
+cftk connect ssh.example.com --port 2222    # then: ssh -p 2222 you@127.0.0.1
+cftk connect ssh.example.com --ssh-config   # or add a ProxyCommand entry and run plain `ssh ssh.example.com`
 ```
 
-A browser window opens for the Access login. Scripts can use a service token instead by setting `TUNNEL_SERVICE_TOKEN_ID` and `TUNNEL_SERVICE_TOKEN_SECRET`. `cftunnel url PROJECT` prints the connect command for a TCP project.
+A browser window opens for the Access login. Scripts can use a service token instead by setting `TUNNEL_SERVICE_TOKEN_ID` and `TUNNEL_SERVICE_TOKEN_SECRET`. `cftk url PROJECT` prints the connect command for a TCP project.
 
 ## Check everything with doctor
 
-`cftunnel doctor` checks this computer: Node.js, cloudflared, accounts and launch at login. `cftunnel doctor --deep` also asks Cloudflare whether what this app set up still matches, and prints a fix for each problem. It only reads; nothing is changed. Pass a project to check just that one, and `--json` for scripts (the exit code is 1 when a check fails). When the background service runs, doctor asks it which tunnels are running, so a tunnel it runs is never reported as stale.
+`cftk doctor` checks this computer: Node.js, cloudflared, accounts and launch at login. `cftk doctor --deep` also asks Cloudflare whether what this app set up still matches, and prints a fix for each problem. It only reads; nothing is changed. Pass a project to check just that one, and `--json` for scripts (the exit code is 1 when a check fails). When the background service runs, doctor asks it which tunnels are running, so a tunnel it runs is never reported as stale.
 
 In the dashboard, **Run checks** and **Check Cloudflare** run the same checks, and a problem that can be repaired gets a button next to it:
 
@@ -173,9 +189,9 @@ Each button runs the same action as the matching command, then checks Cloudflare
 A custom-domain tunnel can also carry a private network, so your laptop or phone reaches home or office IPs (a NAS, a router, a database) as if it were on the LAN. Devices sign in with the Cloudflare One (WARP) client to the account's Zero Trust organization, which is free for up to 50 users.
 
 ```bash
-cftunnel network add myproject 192.168.1.0/24     # --vnet NAME if the same range exists in several places
-cftunnel network list myproject
-cftunnel network remove myproject 192.168.1.0/24
+cftk network add myproject 192.168.1.0/24     # --vnet NAME if the same range exists in several places
+cftk network list myproject
+cftk network remove myproject 192.168.1.0/24
 ```
 
 Only private ranges are accepted unless you pass `--allow-public`; loopback and link-local ranges are refused. Two things to set in the Zero Trust dashboard:
@@ -188,27 +204,27 @@ Only private ranges are accepted unless you pass `--allow-public`; loopback and 
 A route can also carry one private name, so devices open `nas.office.example` instead of an IP. cloudflared on this computer looks the name up, so it must resolve here (your LAN's DNS, or `/etc/hosts`):
 
 ```bash
-cftunnel network add myproject nas.office.example
-cftunnel network remove myproject nas.office.example
+cftk network add myproject nas.office.example
+cftk network remove myproject nas.office.example
 ```
 
-This uses Cloudflare's hostname routes, which need an [API token](#the-api-token) with the account permission **Cloudflare Tunnel → Edit**. When you add one, cftunnel reads the default WARP device profile and says what would stop it from working:
+This uses Cloudflare's hostname routes, which need an [API token](#the-api-token) with the account permission **Cloudflare Tunnel → Edit**. When you add one, cftk reads the default WARP device profile and says what would stop it from working:
 
 - **Local Domain Fallback**: names under a listed suffix are looked up on the device's own network and never reach Gateway. The default list includes `home`, `local`, `lan`, `internal` and `localhost`, so pick a name outside it (a subdomain of a domain you own works) or remove the suffix there.
 - **Split Tunnels**: Gateway answers hostname routes with an address in `100.80.0.0/16`. The default Exclude list has `100.64.0.0/10`, which covers it, so remove it (adding back the parts you still want excluded).
 - Gateway must proxy TCP and UDP (Zero Trust → Settings → Network).
 
-A project's routes, by range and by name, are listed in its **Details** in the dashboard and by `cftunnel network list`. Deleting the project also deletes its routes.
+A project's routes, by range and by name, are listed in its **Details** in the dashboard and by `cftk network list`. Deleting the project also deletes its routes.
 
 ## Keep a hostname up with a second machine
 
 A custom domain goes down when this computer sleeps. A tunnel can have several connectors, and Cloudflare sends each request to one that is up, so running the same tunnel on a machine that stays on (a server, a NAS, a Raspberry Pi) keeps the hostname working:
 
 ```bash
-cftunnel replica myproject --out ./replica              # --origin URL if the app lives elsewhere
+cftk replica myproject --out ./replica              # --origin URL if the app lives elsewhere
 scp -r ./replica server:~/cftunnel-replica              # then, on the server, in that folder:
 docker compose up -d                                    # or install the systemd unit, see README.txt
-cftunnel connectors myproject                           # back here: this computer and another machine
+cftk connectors myproject                           # back here: this computer and another machine
 ```
 
 The folder has `config.yml` (the same hostname and origin settings as here), `compose.yaml` pinned to this computer's cloudflared version, a systemd unit, and `credentials.json`. **credentials.json runs the tunnel anywhere**: copy it over SSH or a USB stick, never through chat or a git repository; if it leaks, delete and recreate the tunnel.
@@ -217,7 +233,7 @@ Requests through the replica go to the origin on that machine, `http://127.0.0.1
 
 ## An offline page when the tunnel is down
 
-When a custom domain's tunnel or app is down, visitors normally get a Cloudflare error page (1033 or 502). `cftunnel offline on` replaces it with your own page. It runs as a small [Cloudflare Worker](https://developers.cloudflare.com/workers/) in front of the hostname, so it also works while this computer is asleep or switched off.
+When a custom domain's tunnel or app is down, visitors normally get a Cloudflare error page (1033 or 502). `cftk offline on` replaces it with your own page. It runs as a small [Cloudflare Worker](https://developers.cloudflare.com/workers/) in front of the hostname, so it also works while this computer is asleep or switched off.
 
 The Worker passes every request through to the tunnel unchanged. Only when Cloudflare answers 502, 504 or 530 (the tunnel has no connector, or cloudflared cannot reach the app) does it answer instead: an HTML page for browsers (it reloads itself every 30 seconds), a short text body for API clients, both with status 503 and `Retry-After`.
 
@@ -225,23 +241,23 @@ The Worker passes every request through to the tunnel unchanged. Only when Cloud
 2. Turn it on, optionally with your own text:
 
 ```bash
-cftunnel offline on myapp --title "Back soon" --message "We are deploying. Try again in a few minutes."
-cftunnel offline status myapp
-cftunnel offline off myapp
+cftk offline on myapp --title "Back soon" --message "We are deploying. Try again in a few minutes."
+cftk offline status myapp
+cftk offline off myapp
 ```
 
-The dashboard's **Edit** drawer has the same switch and text. cftunnel creates one Worker (`cftunnel-offline-<hostname>`) and one route (`<hostname>/*`) per project, moves them when the hostname changes, and deletes them with the project. It never takes over a route that already exists for the hostname.
+The dashboard's **Edit** drawer has the same switch and text. cftk creates one Worker (`cftunnel-offline-<hostname>`) and one route (`<hostname>/*`) per project, moves them when the hostname changes, and deletes them with the project. It never takes over a route that already exists for the hostname.
 
 **Free plan limit:** every request to the hostname runs through the Worker, and Workers Free allows 100,000 requests a day per account. Past that, Cloudflare shows error 1027 until midnight UTC, unless you set the route to **Fail open** in the Cloudflare dashboard (Workers Routes), which then skips the Worker instead. Leave the offline page off for busy hostnames.
 
 ## Turn off Cloudflare's cache while developing
 
-Cloudflare caches static files such as CSS, JS and images, so a change you just made may not show up on the custom domain. `cftunnel cache on` adds one [Cache Rule](https://developers.cloudflare.com/cache/how-to/cache-rules/) that bypasses the cache for the project's hostname only, then purges what Cloudflare already cached for it.
+Cloudflare caches static files such as CSS, JS and images, so a change you just made may not show up on the custom domain. `cftk cache on` adds one [Cache Rule](https://developers.cloudflare.com/cache/how-to/cache-rules/) that bypasses the cache for the project's hostname only, then purges what Cloudflare already cached for it.
 
 ```bash
-cftunnel cache on myapp          # --no-purge skips clearing what is already cached
-cftunnel cache status myapp
-cftunnel cache off myapp         # cache the hostname normally again
+cftk cache on myapp          # --no-purge skips clearing what is already cached
+cftk cache status myapp
+cftk cache off myapp         # cache the hostname normally again
 ```
 
 The token needs the zone permissions **Cache Rules → Edit** and **Zone → Read**; **Cache Purge → Purge** is optional and only used to clear old files. The rule is added after the zone's existing Cache Rules, which are never changed or replaced. It is named `cftunnel: no cache for <hostname>`, follows the hostname when you change it, and is removed with the project. Free zones allow 10 Cache Rules in total. Browsers keep their own copies, so a hard reload may still be needed. The dashboard's **Edit** drawer has the same switch.
@@ -255,18 +271,18 @@ Three presets put Cloudflare's WAF in front of a custom domain, so unwanted requ
 - **Limit login attempts**: more than N requests (10 by default) within 10 seconds from one IP to the paths you list (`/login` and `/admin/login` by default) blocks that IP for 10 seconds.
 
 ```bash
-cftunnel waf set myapp --scanners on --login-limit on
-cftunnel waf set myapp --countries VN,SG              # --countries off allows every country again
-cftunnel waf set myapp --login-paths /login,/api/login --login-requests 5
-cftunnel waf status myapp
-cftunnel waf off myapp
+cftk waf set myapp --scanners on --login-limit on
+cftk waf set myapp --countries VN,SG              # --countries off allows every country again
+cftk waf set myapp --login-paths /login,/api/login --login-requests 5
+cftk waf status myapp
+cftk waf off myapp
 ```
 
 The dashboard's **Edit** drawer has the same settings under **Protection**. The token needs the zone permissions **Zone WAF → Edit** and **Zone → Read**.
 
-**How it fits the Free plan.** A Free zone has 5 custom rules and 1 rate limiting rule in all, and its rules cannot use regular expressions. So cftunnel uses at most one rule of each kind per zone, `cftunnel: protection` and `cftunnel: login limit`, and rebuilds them from every project's settings when one changes. Your own WAF rules are never changed, moved or deleted. On the Free plan a rate limiting rule can match the path but not the hostname, so the login limit covers its paths on every hostname in the zone; cftunnel tells you which other hostnames that includes. When a zone already has 5 custom rules, Cloudflare refuses the new one and cftunnel keeps your settings unchanged.
+**How it fits the Free plan.** A Free zone has 5 custom rules and 1 rate limiting rule in all, and its rules cannot use regular expressions. So cftk uses at most one rule of each kind per zone, `cftunnel: protection` and `cftunnel: login limit`, and rebuilds them from every project's settings when one changes. Your own WAF rules are never changed, moved or deleted. On the Free plan a rate limiting rule can match the path but not the hostname, so the login limit covers its paths on every hostname in the zone; cftk tells you which other hostnames that includes. When a zone already has 5 custom rules, Cloudflare refuses the new one and cftk keeps your settings unchanged.
 
-`cftunnel doctor --deep` checks that both rules still exist and match; **Check Cloudflare** in the dashboard offers to put them back, and `cftunnel waf repair myapp` does the same.
+`cftk doctor --deep` checks that both rules still exist and match; **Check Cloudflare** in the dashboard offers to put them back, and `cftk waf repair myapp` does the same.
 
 ### Notifications when errors rise
 
@@ -280,14 +296,14 @@ Each problem is notified once while it lasts; when it clears, a quiet "back to n
 
 ## Cloudflare limits
 
-The Free plan has limits these features share with whatever you set up yourself in Cloudflare. `cftunnel quota` shows, per account and zone, how much is used, and which project uses which feature:
+The Free plan has limits these features share with whatever you set up yourself in Cloudflare. `cftk quota` shows, per account and zone, how much is used, and which project uses which feature:
 
 ```text
 truyenfox
   Worker requests today ■□□□□□□□□□ 7,412 of 100,000 (Workers Free; resets at midnight UTC)
 
   example.com  Free Website
-    WAF custom rules     ■■■■■■■■□□ 4 of 5 (1 by cftunnel)
+    WAF custom rules     ■■■■■■■■□□ 4 of 5 (1 by cftk)
     Rate limiting rules  □□□□□□□□□□ 0 of 1
     Cache Rules          ■□□□□□□□□□ 1 of 10
     app.example.com   offline page, WAF
@@ -298,7 +314,7 @@ It warns at 80% and says which feature a full list blocks. The dashboard's **Clo
 
 ## Traffic numbers
 
-`cftunnel stats myapp` shows the last 24 hours for a custom domain, as Cloudflare saw it:
+`cftk stats myapp` shows the last 24 hours for a custom domain, as Cloudflare saw it:
 
 - requests, visits and data served, and responses by status class with the error rates;
 - requests per hour;
@@ -323,16 +339,16 @@ The numbers come from the [GraphQL Analytics API](https://developers.cloudflare.
 
 ## Tunnel health alerts in Telegram
 
-The background service already restarts connectors that crash or lose Cloudflare, but it cannot warn you when the computer itself is asleep or offline. Cloudflare can: its Tunnel Health Alert (free on every Zero Trust plan) reports Healthy, Degraded, Down and Inactive changes for every tunnel in the account, and cftunnel points it at a Telegram bot.
+The background service already restarts connectors that crash or lose Cloudflare, but it cannot warn you when the computer itself is asleep or offline. Cloudflare can: its Tunnel Health Alert (free on every Zero Trust plan) reports Healthy, Degraded, Down and Inactive changes for every tunnel in the account, and cftk points it at a Telegram bot.
 
 1. In Telegram, open **@BotFather**, send `/newbot`, and copy the bot token. Send the new bot any message (or add it to a group and post there).
 2. Give the account's [API token](#the-api-token) the account permission **Notifications → Edit**, and save it.
 3. Turn alerts on:
 
 ```bash
-cftunnel alerts telegram            # asks for the bot token, finds the chat, sends a test message
-cftunnel alerts status              # asks Cloudflare when it last delivered
-cftunnel alerts off
+cftk alerts telegram            # asks for the bot token, finds the chat, sends a test message
+cftk alerts status              # asks Cloudflare when it last delivered
+cftk alerts off
 ```
 
 Setup first sends a test through the exact URL Cloudflare will use and creates nothing in Cloudflare if Telegram refuses it. The bot token is part of that webhook URL: it is stored by Cloudflare as a webhook destination and never saved on this computer. **Settings → Accounts** shows whether alerts are on, checks delivery, and turns them off.
@@ -341,40 +357,40 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 
 | Command | What it does |
 |---|---|
-| `cftunnel` | Choose the app, the browser dashboard, or the terminal wizard |
-| `cftunnel ui` | Open the dashboard |
-| `cftunnel tray` | Start the menu bar app |
-| `cftunnel daemon start\|stop\|restart\|status` | Manage the background service |
-| `cftunnel autostart enable\|disable\|status` | Start the service at login (macOS) |
-| `cftunnel list [--json]` | Saved projects with status and public URL |
-| `cftunnel start\|stop\|restart\|status [PROJECT]` | Control a saved project. `PROJECT` is an id, an id prefix, a name, or a folder; inside a project folder you can leave it out |
-| `cftunnel url [PROJECT] [--qr]` | Print the public URL, or a QR code to open it on a phone |
-| `cftunnel logs [PROJECT] [-f]` | Connector log, kept across restarts |
-| `cftunnel edit [PROJECT] --url URL` | Change a project; also takes the origin options below |
-| `cftunnel delete [PROJECT] [--local-only]` | Delete a project (custom domains also lose their tunnel and DNS record unless `--local-only`) |
-| `cftunnel diag [PROJECT]` | Save a cloudflared diagnostics zip from the running connector |
-| `cftunnel cleanup [PROJECT]` | Remove stale Cloudflare connections of a custom-domain tunnel |
-| `cftunnel retry [PROJECT] --replace-dns` | Run the full setup again; `--replace-dns` points a hostname that already has a DNS record at this tunnel |
-| `cftunnel account ...` | Manage Cloudflare accounts; `account token set\|status\|clear` manages the [API token](#the-api-token) |
-| `cftunnel access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
-| `cftunnel access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
-| `cftunnel network list\|add\|remove [PROJECT] [CIDR\|HOSTNAME]` | Send a private network, or a private name, through a custom-domain tunnel for WARP clients |
-| `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
-| `cftunnel offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
-| `cftunnel replica [PROJECT] [--out DIR] [--origin URL]` | Write what a second machine needs to run the tunnel too (Docker Compose or systemd) |
-| `cftunnel connectors [PROJECT]` | The connectors Cloudflare sees for a tunnel: this computer and any replicas |
-| `cftunnel quota [--json]` | How much of Cloudflare's Free limits your custom domains use: WAF and Cache Rules per zone, Worker requests today |
-| `cftunnel waf set\|status\|off\|repair [PROJECT]` | Block scanners, allow only some countries, and limit login attempts with Cloudflare's WAF |
-| `cftunnel cache on\|off\|status [PROJECT]` | Stop Cloudflare caching a custom domain while you develop |
-| `cftunnel stats [PROJECT] [--hours N] [--json]` | Requests, errors, failing paths, countries, response time and bots for a custom domain over the last 1 to 24 hours |
-| `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
-| `cftunnel settings get\|set KEY VALUE` | Read or change settings |
-| `cftunnel update [--check]` | Check for or install a new version |
-| `cftunnel doctor [PROJECT] [--deep] [--json]` | Check Node.js, cloudflared and accounts; `--deep` also checks Cloudflare ([details](#check-everything-with-doctor)) |
-| `cftunnel dns check --project <id>` | Check that this computer resolves a custom domain |
-| `cftunnel dns flush` | Clear the DNS cache (macOS asks for your password) |
+| `cftk` | Choose the app, the browser dashboard, or the terminal wizard |
+| `cftk ui` | Open the dashboard |
+| `cftk tray` | Start the menu bar app |
+| `cftk daemon start\|stop\|restart\|status` | Manage the background service |
+| `cftk autostart enable\|disable\|status` | Start the service at login (macOS) |
+| `cftk list [--json]` | Saved projects with status and public URL |
+| `cftk start\|stop\|restart\|status [PROJECT]` | Control a saved project. `PROJECT` is an id, an id prefix, a name, or a folder; inside a project folder you can leave it out |
+| `cftk url [PROJECT] [--qr]` | Print the public URL, or a QR code to open it on a phone |
+| `cftk logs [PROJECT] [-f]` | Connector log, kept across restarts |
+| `cftk edit [PROJECT] --url URL` | Change a project; also takes the origin options below |
+| `cftk delete [PROJECT] [--local-only]` | Delete a project (custom domains also lose their tunnel and DNS record unless `--local-only`) |
+| `cftk diag [PROJECT]` | Save a cloudflared diagnostics zip from the running connector |
+| `cftk cleanup [PROJECT]` | Remove stale Cloudflare connections of a custom-domain tunnel |
+| `cftk retry [PROJECT] --replace-dns` | Run the full setup again; `--replace-dns` points a hostname that already has a DNS record at this tunnel |
+| `cftk account ...` | Manage Cloudflare accounts; `account token set\|status\|clear` manages the [API token](#the-api-token) |
+| `cftk access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
+| `cftk access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
+| `cftk network list\|add\|remove [PROJECT] [CIDR\|HOSTNAME]` | Send a private network, or a private name, through a custom-domain tunnel for WARP clients |
+| `cftk connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
+| `cftk offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
+| `cftk replica [PROJECT] [--out DIR] [--origin URL]` | Write what a second machine needs to run the tunnel too (Docker Compose or systemd) |
+| `cftk connectors [PROJECT]` | The connectors Cloudflare sees for a tunnel: this computer and any replicas |
+| `cftk quota [--json]` | How much of Cloudflare's Free limits your custom domains use: WAF and Cache Rules per zone, Worker requests today |
+| `cftk waf set\|status\|off\|repair [PROJECT]` | Block scanners, allow only some countries, and limit login attempts with Cloudflare's WAF |
+| `cftk cache on\|off\|status [PROJECT]` | Stop Cloudflare caching a custom domain while you develop |
+| `cftk stats [PROJECT] [--hours N] [--json]` | Requests, errors, failing paths, countries, response time and bots for a custom domain over the last 1 to 24 hours |
+| `cftk alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
+| `cftk settings get\|set KEY VALUE` | Read or change settings |
+| `cftk update [--check]` | Check for or install a new version |
+| `cftk doctor [PROJECT] [--deep] [--json]` | Check Node.js, cloudflared and accounts; `--deep` also checks Cloudflare ([details](#check-everything-with-doctor)) |
+| `cftk dns check --project <id>` | Check that this computer resolves a custom domain |
+| `cftk dns flush` | Clear the DNS cache (macOS asks for your password) |
 
-Run `cftunnel help` for every option.
+Run `cftk help` for every option.
 
 ### Dev servers, HTTPS and private sharing
 
@@ -382,11 +398,11 @@ Run `cftunnel help` for every option.
 
 ```bash
 # Vite / Next.js reject unknown Host headers
-cftunnel quick --url http://127.0.0.1:5173 --host-header localhost
+cftk quick --url http://127.0.0.1:5173 --host-header localhost
 # Laravel Valet / Herd site with a local certificate
-cftunnel quick --url https://shop.test --allow-private-network --tls-name shop.test
+cftk quick --url https://shop.test --allow-private-network --tls-name shop.test
 # Only these people can open the URL (one-time PIN by email, cloudflared 2026.9.2+)
-cftunnel quick --url http://127.0.0.1:8000 --allow-email "alice@example.com,*@company.com"
+cftk quick --url http://127.0.0.1:8000 --allow-email "alice@example.com,*@company.com"
 ```
 
 Quick Tunnels allow up to 200 requests in flight, do not support Server-Sent Events, and get a new URL on every start. Use a custom domain for webhooks that need a stable URL. A custom domain is public unless you protect it with [Cloudflare Access](#protect-a-custom-domain-with-cloudflare-access).
@@ -400,12 +416,12 @@ Quick Tunnels allow up to 200 requests in flight, do not support Server-Sent Eve
 | The hostname already has a DNS record | Click **Replace DNS record** if the old record can go, or use another hostname. |
 | Cloudflare account not connected / login expired | **Settings → Accounts → Add account** or **Sign in again**. |
 | Public DNS resolves the hostname but this computer does not | Your computer or network DNS may have cached an earlier answer. Click **Clear DNS cache** on the project, then check again in a few minutes. Restart the browser if it still fails there. |
-| Launch at login points to a missing node | You switched Node versions; click **Repair** in Settings or run `cftunnel autostart enable`. |
-| A feature says the API token is missing a permission | Edit the token in the Cloudflare dashboard (see [the API token](#the-api-token)), save it again with `cftunnel account token set`, and check with `cftunnel account token status`. |
+| Launch at login points to a missing node | You switched Node versions; click **Repair** in Settings or run `cftk autostart enable`. |
+| A feature says the API token is missing a permission | Edit the token in the Cloudflare dashboard (see [the API token](#the-api-token)), save it again with `cftk account token set`, and check with `cftk account token status`. |
 | Error 1027 on a hostname with the offline page | The account used its 100,000 free Worker requests for the day. Turn the offline page off for busy hostnames, or set the route to **Fail open**. |
-| Something set up earlier stopped working | Run `cftunnel doctor --deep` or **Check Cloudflare** in the dashboard; most problems have a repair button. |
+| Something set up earlier stopped working | Run `cftk doctor --deep` or **Check Cloudflare** in the dashboard; most problems have a repair button. |
 
-`cftunnel daemon status` shows where the logs are kept. `cftunnel logs PROJECT` prints a project's connector log, and `cftunnel diag PROJECT` collects a diagnostics zip to attach to a bug report.
+`cftk daemon status` shows where the logs are kept. `cftk logs PROJECT` prints a project's connector log, and `cftk diag PROJECT` collects a diagnostics zip to attach to a bug report.
 
 ## Privacy and security
 

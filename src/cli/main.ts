@@ -12,7 +12,7 @@ import { chooseLauncher, runWizard } from './wizard.js';
 import { connectDaemon, remoteService, spawnDaemon, type DaemonClient } from '../daemon/client.js';
 import { pidAlive } from '../daemon/lock.js';
 import { installRuntime, launchTray, runtimeStatus, ELECTRON_VERSION } from '../desktop/runtime.js';
-import { appBundleBinary, bundleIsCurrent, installAppBundle } from '../desktop/bundle.js';
+import { appBundleBinary, bundleIsCurrent, installAppBundle, removeLegacyAppBundle } from '../desktop/bundle.js';
 import { createAutostartBackend } from '../providers/autostart/index.js';
 import { withSystemResolver } from '../providers/executables.js';
 import { spawn } from 'node:child_process';
@@ -26,7 +26,7 @@ const args = process.argv.slice(2); const command = args[0] ?? 'launch';
 process.env.GODEBUG = withSystemResolver();
 const packageVersion = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const cliPath = fileURLToPath(import.meta.url); const nodePath = process.execPath;
-const dataDir = resolveDataDir(); const paths = appPathsFor(dataDir);
+let dataDir = resolveDataDir(); let paths = appPathsFor(dataDir);
 const value = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
 const flag = (name: string) => args.includes(name);
 const print = (result: unknown) => console.log(JSON.stringify(result, null, 2));
@@ -35,87 +35,87 @@ function printWorkflowResult(result: any): void {
   print(result ?? { ok: true });
 }
 
-function help() { console.log(`cloudflare-tunnel-kit ${packageVersion}
+function help() { console.log(`cloudflare-tool-kit ${packageVersion}
 
 Usage from an installed project:
   npx cf-tunnel
   npx cf-tunnel ui [--port PORT]
 
 Everyday:
-  cftunnel                    Choose: menu bar app, browser dashboard, or terminal wizard
-  cftunnel init               Terminal wizard
-  cftunnel ui                 Open the dashboard (menu bar window if installed, else browser)
-  cftunnel tray               Install/start the menu bar app (downloads Electron ${ELECTRON_VERSION} once)
-                              On macOS this also creates ~/Applications/Cloudflare Tunnel Kit.app for the Dock
+  cftk                        Choose: menu bar app, browser dashboard, or terminal wizard
+  cftk init                   Terminal wizard
+  cftk ui                     Open the dashboard (menu bar window if installed, else browser)
+  cftk tray                   Install/start the menu bar app (downloads Electron ${ELECTRON_VERSION} once)
+                              On macOS this also creates ~/Applications/Cloudflare Tool Kit.app for the Dock
                               (--reinstall-app rebuilds it)
-  cftunnel daemon start|stop|restart|status
+  cftk daemon start|stop|restart|status
                               Background service that keeps tunnels running after the terminal closes
-  cftunnel autostart enable|disable|status
+  cftk autostart enable|disable|status
                               Launch the background service at login (macOS)
-  cftunnel account list|discover|import <file|--all>|login|verify|rename|remove|default
+  cftk account list|discover|import <file|--all>|login|verify|rename|remove|default
                               Manage Cloudflare accounts (one certificate per account)
-  cftunnel account token set|status|clear [ACCOUNT]
+  cftk account token set|status|clear [ACCOUNT]
                               Save the API token that Access, alerts, offline pages, no cache, WAF and traffic numbers need
                               (read from the terminal, kept in a 0600 file).
                               CLOUDFLARE_API_TOKEN, when set, takes precedence.
-  cftunnel settings [get [KEY] | set KEY VALUE]
-  cftunnel update [--check]   Check for or install a new cftunnel version
-  cftunnel dns check --project ID | flush
+  cftk settings [get [KEY] | set KEY VALUE]
+  cftk update [--check]       Check for or install a new cftk version
+  cftk dns check --project ID | flush
                               Check that this computer resolves a custom domain, or clear the DNS cache
 
 Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project folder it can be left out):
-  cftunnel list [--json]      Saved projects with status and URL
-  cftunnel start|stop|restart|status|retry [PROJECT]
-  cftunnel url [PROJECT] [--qr]
+  cftk list [--json]          Saved projects with status and URL
+  cftk start|stop|restart|status|retry [PROJECT]
+  cftk url [PROJECT] [--qr]
                               Print the public URL (for scripts), or a QR code to open it on a phone
-  cftunnel logs [PROJECT] [-f] [--lines N]
+  cftk logs [PROJECT] [-f] [--lines N]
                               Connector log, kept across restarts; -f follows new lines
-  cftunnel edit [PROJECT] [--url URL] [--hostname HOST] [--project-name NAME] [origin options]
-  cftunnel delete [PROJECT] [--local-only] [--yes]
+  cftk edit [PROJECT] [--url URL] [--hostname HOST] [--project-name NAME] [origin options]
+  cftk delete [PROJECT] [--local-only] [--yes]
                               Deletes the project; custom domains also lose their tunnel and DNS record unless --local-only
-  cftunnel access status|off [PROJECT]
-  cftunnel access protect [PROJECT] [--allow-email LIST] [--allow-token ID,...]
+  cftk access status|off [PROJECT]
+  cftk access protect [PROJECT] [--allow-email LIST] [--allow-token ID,...]
                               Custom domains: put the hostname behind Cloudflare Access (email one-time PIN,
                               or service tokens for CI and other machines)
-  cftunnel access tokens [--account ID]
-  cftunnel access token create NAME [--duration 8760h] | rotate ID | revoke ID
+  cftk access tokens [--account ID]
+  cftk access token create NAME [--duration 8760h] | rotate ID | revoke ID
                               Service tokens; the secret is printed once and never saved
-  cftunnel alerts telegram [--chat ID] | status | off [--account ID]
+  cftk alerts telegram [--chat ID] | status | off [--account ID]
                               Cloudflare sends tunnel health changes (Healthy, Degraded, Down, Inactive) to Telegram,
                               even when this computer is off. The bot token goes to Cloudflare and is never saved here.
-  cftunnel offline on [PROJECT] [--title TEXT] [--message TEXT] | off | status
+  cftk offline on [PROJECT] [--title TEXT] [--message TEXT] | off | status
                               Custom domains: show your own "back soon" page instead of a Cloudflare error whenever the
                               tunnel or the app is down, even with this computer asleep. Runs as a Cloudflare Worker.
-  cftunnel replica [PROJECT] [--out DIR] [--origin URL] [--force]
+  cftk replica [PROJECT] [--out DIR] [--origin URL] [--force]
                               Write what a second machine needs to run this tunnel too (Docker Compose or systemd),
                               so the hostname stays up while this computer sleeps. The folder holds the tunnel's
                               credentials: copy it over SSH, never through chat or git.
-  cftunnel connectors [PROJECT] [--json]
+  cftk connectors [PROJECT] [--json]
                               List the connectors Cloudflare sees for the tunnel: this computer and any replicas.
-  cftunnel quota [--json]        What custom domains use of Cloudflare's limits: WAF and Cache Rules per zone,
+  cftk quota [--json]            What custom domains use of Cloudflare's limits: WAF and Cache Rules per zone,
                               Worker requests today (the offline page). Read only.
-  cftunnel waf status|off|repair [PROJECT]
-  cftunnel waf set [PROJECT] [--scanners on|off] [--countries VN,SG|off] [--login-limit on|off] [--login-paths /login,...] [--login-requests 10]
+  cftk waf status|off|repair [PROJECT]
+  cftk waf set [PROJECT] [--scanners on|off] [--countries VN,SG|off] [--login-limit on|off] [--login-paths /login,...] [--login-requests 10]
                               Custom domains: block vulnerability scanners, allow only some countries, and limit login attempts
                               (one shared custom rule and one rate limiting rule per zone; your other WAF rules are never changed)
-  cftunnel cache on [PROJECT] [--no-purge] | off | status
+  cftk cache on [PROJECT] [--no-purge] | off | status
                               Custom domains: stop Cloudflare caching the hostname while you develop (adds one Cache Rule
                               and purges what was cached), so CSS and JS changes show up at once
-  cftunnel stats [PROJECT] [--hours 1-24] [--json]
+  cftk stats [PROJECT] [--hours 1-24] [--json]
                               Requests, visits, errors and data for a custom domain, from Cloudflare's analytics
-  cftunnel doctor [PROJECT] [--deep] [--json]
+  cftk doctor [PROJECT] [--deep] [--json]
                               Check this computer; --deep (or a PROJECT) also asks Cloudflare about accounts, API token,
                               tunnels, DNS records, Access apps, alerts, service tokens, offline pages, no-cache rules and network routes. Read only.
-  cftunnel network list|add|remove [PROJECT] [CIDR|HOSTNAME] [--vnet NAME] [--allow-public]
+  cftk network list|add|remove [PROJECT] [CIDR|HOSTNAME] [--vnet NAME] [--allow-public]
                               Send a private network (such as 192.168.1.0/24) or a private name (such as nas.office.internal)
                               through a custom-domain tunnel, so devices signed in to WARP for this Zero Trust organization
                               can reach it. Names need an API token with Cloudflare Tunnel → Edit and must resolve on this
                               computer. remove takes a CIDR, hostname or route id.
-  cftunnel connect HOSTNAME [--port PORT]
+  cftk connect HOSTNAME [--port PORT]
                               Reach a TCP custom domain (create one with --url ssh://127.0.0.1:22, tcp://127.0.0.1:5432,
                               rdp://...) on a local port through Cloudflare. --ssh-config prints an ~/.ssh/config entry instead.
-  cftunnel diag [PROJECT]     Collect a cloudflared diagnostics zip from the running connector
-  cftunnel cleanup [PROJECT]  Remove stale Cloudflare connections of a custom-domain tunnel
+  cftk diag [PROJECT]         Collect a cloudflared diagnostics zip from the running connector
+  cftk cleanup [PROJECT]      Remove stale Cloudflare connections of a custom-domain tunnel
 
 Origin options (quick, create, edit):
   --host-header HOST          Host header sent to the local app (Vite, Valet, Herd, Docker)
@@ -127,12 +127,12 @@ Origin options (quick, create, edit):
 
 Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts offline cache stats connect network settings update dns
 Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project PROJECT --port PORT --dry-run --yes --json --no-open --browser --foreground
-UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
+UI port precedence: --port, CLOUDFLARE_TOOL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
 
 Built by Field Tech Vietnam, web and system development to Japanese standards: https://field.vn`); }
 function interactiveRequired(): never { console.error('[INTERACTIVE_INPUT_REQUIRED] This command needs wizard input, but the terminal is not interactive.\nRun `npx cf-tunnel ui` or provide all required flags with `--yes`.'); process.exit(2); }
-function resolveUiPort(): number | undefined { const raw = value('--port') ?? process.env.CLOUDFLARE_TUNNEL_KIT_UI_PORT; if (raw === undefined || raw === '') return undefined; const port = Number(raw); if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`Invalid UI port "${raw}". Use an integer from 0 to 65535.`); return port; }
+function resolveUiPort(): number | undefined { const raw = value('--port') ?? process.env.CLOUDFLARE_TOOL_KIT_UI_PORT; if (raw === undefined || raw === '') return undefined; const port = Number(raw); if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`Invalid UI port "${raw}". Use an integer from 0 to 65535.`); return port; }
 async function confirm(question: string): Promise<boolean> {
   if (flag('--yes')) return true;
   if (!stdin.isTTY) interactiveRequired();
@@ -166,7 +166,7 @@ async function projectRef(service: any, options: { required?: boolean } = {}): P
     }
   }
   try { return await service.resolveProjectId(process.cwd()); } catch {}
-  if (options.required) throw new Error('No project is saved for this folder. Pass a project id, name, or folder (see `cftunnel list`).');
+  if (options.required) throw new Error('No project is saved for this folder. Pass a project id, name, or folder (see `cftk list`).');
   return undefined;
 }
 /** The running background service when there is one, so status and URLs are live; otherwise the saved state. */
@@ -178,7 +178,7 @@ async function listCommand() {
   try {
     const projects = await service.listProjects();
     if (flag('--json')) return print(projects.map((p: any) => ({ id: p.id, name: p.displayName, kind: p.kind, status: p.status, edge: p.edge, publicUrl: p.publicUrl, hostname: p.hostname, localUrl: p.localUrl, path: p.path, autoStart: p.autoStart, protected: p.protected })));
-    if (!projects.length) return console.log('No projects yet. Create one with `cftunnel quick --url http://127.0.0.1:8000` or `cftunnel`.');
+    if (!projects.length) return console.log('No projects yet. Create one with `cftk quick --url http://127.0.0.1:8000` or `cftk`.');
     console.log(`${pad('ID', 9)} ${pad('NAME', 20)} ${pad('KIND', 7)} ${pad('STATUS', 22)} ${pad('PUBLIC', 44)} LOCAL`);
     for (const p of projects) {
       const status = p.status === 'Running' && p.edge && p.edge !== 'connected' ? `Running (${p.edge})` : p.status;
@@ -194,7 +194,7 @@ async function urlCommand() {
     if (flag('--qr')) { const qr = await service.publicUrlQr(id); if (flag('--json')) return print({ url: qr.url }); console.log(qr.text); return console.log(`\n${qr.url}`); }
     const project = (await service.listProjects()).find((item: any) => item.id === id);
     if (project?.connect) { if (flag('--json')) return print({ hostname: project.hostname, connect: project.connect }); return console.log(project.connect); }
-    if (!project?.publicUrl) { process.exitCode = 1; return console.error('This project is not running, so it has no public URL. Start it with `cftunnel start`.'); }
+    if (!project?.publicUrl) { process.exitCode = 1; return console.error('This project is not running, so it has no public URL. Start it with `cftk start`.'); }
     if (flag('--json')) return print({ url: project.publicUrl });
     console.log(project.publicUrl);
   } finally { service.close(); }
@@ -233,7 +233,7 @@ async function editCommand() {
     if (value('--name')) input.tunnelName = value('--name');
     const origin = originFlags(current.tunnel?.origin ?? {}); if (origin) input.origin = origin;
     const emails = allowedEmailsFlag(); if (emails !== undefined) input.allowedEmails = emails;
-    if (!Object.keys(input).length) throw new Error('Nothing to change. Pass --url, --hostname, --project-name, or an origin option (see `cftunnel help`).');
+    if (!Object.keys(input).length) throw new Error('Nothing to change. Pass --url, --hostname, --project-name, or an origin option (see `cftk help`).');
     const result = await service.updateProject(id, input);
     for (const warning of result.warnings ?? []) console.error(`Warning: ${warning}`);
     printWorkflowResult(result.result ?? { ok: true, project: result.project });
@@ -266,16 +266,21 @@ async function toolCommand(name: 'diag' | 'cleanup') {
   } finally { service.close(); }
 }
 
-const localService = () => createTunnelKitService({ dataDir, version: packageVersion, runtime: { nodePath, cliPath, env: process.env.CLOUDFLARE_TUNNEL_KIT_DATA_DIR ? { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir } : undefined } });
+const localService = () => createTunnelKitService({ dataDir, version: packageVersion, runtime: { nodePath, cliPath, env: process.env.CLOUDFLARE_TOOL_KIT_DATA_DIR ? { CLOUDFLARE_TOOL_KIT_DATA_DIR: dataDir } : undefined } });
 
 /** Connects to the background service, starting it (through launchd when registered) if needed. */
 /** `tray: false` when this command opens the tray itself, so the service does not open a second one. */
 async function ensureDaemon(options: { tray?: boolean } = {}): Promise<DaemonClient> {
   const running = await connectDaemon(dataDir); if (running) return running;
-  if (!flag('--json')) console.log('Starting the Cloudflare Tunnel Kit background service...');
+  if (!flag('--json')) console.log('Starting the Cloudflare Tool Kit background service...');
   const port = resolveUiPort();
   const autostart = createAutostartBackend();
-  if (port === undefined && (await autostart.status()).enabled && await autostart.kickstart()) {
+  const login = await autostart.status();
+  // Launch at login may point to an older install (for example the package before the rename): point it here first.
+  if (login.enabled && (login.stale || (login.file && /[\\/]cloudflare-tunnel-kit[\\/]/.test(readFileSync(login.file, 'utf8')) && !cliPath.includes('cloudflare-tunnel-kit')))) {
+    const service = localService(); try { await service.setAutostart(true); } catch { /* the service still starts below */ } finally { service.close(); }
+  }
+  if (port === undefined && login.enabled && await autostart.kickstart()) {
     for (let attempt = 0; attempt < 75; attempt++) { const client = await connectDaemon(dataDir); if (client) return client; await new Promise(resolve => setTimeout(resolve, 200)); }
   }
   return spawnDaemon({ nodePath, cliPath, dataDir, args: [...(port === undefined ? [] : ['--port', String(port)]), ...(options.tray === false ? ['--no-tray'] : [])] });
@@ -283,11 +288,11 @@ async function ensureDaemon(options: { tray?: boolean } = {}): Promise<DaemonCli
 
 async function startForegroundUi() {
   const port = resolveUiPort() ?? 0;
-  console.log('Starting Cloudflare Tunnel Kit UI on this machine (foreground)...');
+  console.log('Starting Cloudflare Tool Kit UI on this machine (foreground)...');
   const service = localService(); const server = createServer({ service, version: packageVersion });
   server.once('error', error => { console.error(`Unable to start the local UI: ${error.message}`); console.error('Run `npx cf-tunnel ui` again after checking local server permissions.'); process.exitCode = 1; service.close(); });
-  console.log(`Cloudflare Tunnel Kit v${packageVersion}`);
-  server.listen(port, '127.0.0.1', async () => { const address = server.address(); if (!address || typeof address === 'string') return; const url = `http://127.0.0.1:${address.port}`; console.log(`UI ready at ${url}`); console.log('Tunnels stop when this command exits. Run `cftunnel ui` without --foreground to keep them running in the background.'); if (!flag('--no-open')) console.log((await launchBrowser(url)).message); });
+  console.log(`Cloudflare Tool Kit v${packageVersion}`);
+  server.listen(port, '127.0.0.1', async () => { const address = server.address(); if (!address || typeof address === 'string') return; const url = `http://127.0.0.1:${address.port}`; console.log(`UI ready at ${url}`); console.log('Tunnels stop when this command exits. Run `cftk ui` without --foreground to keep them running in the background.'); if (!flag('--no-open')) console.log((await launchBrowser(url)).message); });
   process.once('SIGINT', () => { server.close(async () => { await service.stopAll(); service.close(); process.exit(130); }); server.closeAllConnections(); });
 }
 
@@ -296,15 +301,15 @@ async function openUi(options: { browser?: boolean } = {}) {
   const browser = options.browser ?? flag('--browser');
   const runtime = runtimeStatus(paths.runtimeDir);
   const client = await ensureDaemon({ tray: browser || flag('--no-open') || !runtime.installed });
-  console.log(`Cloudflare Tunnel Kit v${client.info.version} running in the background at ${client.info.url}`);
+  console.log(`Cloudflare Tool Kit v${client.info.version} running in the background at ${client.info.url}`);
   if (!browser && !flag('--no-open') && runtime.installed && runtime.binary) {
     try {
       await launchDesktop(runtime.binary, true);
-      console.log('Opened the Cloudflare Tunnel Kit window. Use the menu bar icon to reopen it.');
+      console.log('Opened the Cloudflare Tool Kit window. Use the menu bar icon to reopen it.');
       return;
     } catch (error) { console.error(`Could not launch the app (${error instanceof Error ? error.message : String(error)}). Opening the browser dashboard.`); }
   }
-  if (!runtime.installed) console.log('Tip: run `cftunnel tray` once to get a menu bar icon and a native settings window.');
+  if (!runtime.installed) console.log('Tip: run `cftk tray` once to get a menu bar icon and a native settings window.');
   if (!flag('--no-open')) console.log((await launchBrowser(client.info.url)).message);
 }
 
@@ -319,29 +324,30 @@ async function launchDesktop(binary: string, openWindow: boolean): Promise<void>
   await launchTray(options);
 }
 
-/** Keeps ~/Applications/Cloudflare Tunnel Kit.app in sync with this CLI so it can be kept in the Dock. */
+/** Keeps ~/Applications/Cloudflare Tool Kit.app in sync with this CLI so it can be kept in the Dock. */
 async function ensureMacApp(binary: string, force = false): Promise<void> {
   if (process.platform !== 'darwin') return;
   if (!force && bundleIsCurrent(bundleConfig)) return;
   try {
     const target = await installAppBundle({ electronBinary: binary, config: bundleConfig });
     console.log(`Installed ${target}. Open it from Launchpad or Spotlight; while it runs, right-click its Dock icon → Options → Keep in Dock.`);
+    if (removeLegacyAppBundle()) console.log('Removed Cloudflare Tunnel Kit.app from before the rename. If it was in the Dock, keep the new app there instead.');
   } catch (error) { console.log(`Could not create the macOS app (${error instanceof Error ? error.message : String(error)}). The menu bar app still works.`); }
 }
 
 async function tray() {
   let runtime = runtimeStatus(paths.runtimeDir);
   if (!runtime.current) {
-    const reason = runtime.installed ? `The desktop runtime is ${runtime.version}; this version of cftunnel uses Electron ${ELECTRON_VERSION}.` : `The menu bar app needs the Electron ${ELECTRON_VERSION} runtime (about 100 MB, stored in ${paths.runtimeDir}).`;
+    const reason = runtime.installed ? `The desktop runtime is ${runtime.version}; this version of cftk uses Electron ${ELECTRON_VERSION}.` : `The menu bar app needs the Electron ${ELECTRON_VERSION} runtime (about 100 MB, stored in ${paths.runtimeDir}).`;
     console.log(reason);
-    if (!await confirm('Download and install it now?')) { console.log('Cancelled. `cftunnel ui --browser` opens the dashboard in your browser instead.'); return; }
+    if (!await confirm('Download and install it now?')) { console.log('Cancelled. `cftk ui --browser` opens the dashboard in your browser instead.'); return; }
     runtime = await installRuntime({ runtimeDir: paths.runtimeDir, nodePath });
   }
   await ensureMacApp(runtime.binary!, flag('--reinstall-app'));
   await ensureDaemon({ tray: false });
   const delay = Number(value('--delay') ?? 0); if (delay > 0) await new Promise(resolve => setTimeout(resolve, Math.min(delay, 30_000)));
   await launchDesktop(runtime.binary!, !flag('--background'));
-  console.log('Cloudflare Tunnel Kit is in the menu bar. Closing the window keeps tunnels running.');
+  console.log('Cloudflare Tool Kit is in the menu bar. Closing the window keeps tunnels running.');
 }
 
 async function daemon(sub = 'status') {
@@ -357,6 +363,8 @@ async function daemon(sub = 'status') {
       for (let attempt = 0; attempt < 100 && pidAlive(client.info.pid); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
       console.log(sub === 'restart' ? 'Background service stopped; running tunnels will be started again.' : 'Background service stopped. Running tunnels were stopped.');
     } else console.log('The background service is not running.');
+    // A service from before the rename kept the old data folder in use; now that it stopped, it can move.
+    dataDir = resolveDataDir(); paths = appPathsFor(dataDir);
     if (sub === 'restart') return daemon('start');
     return;
   }
@@ -386,7 +394,7 @@ async function account(sub = 'list') {
     if (sub === 'discover') return print(service.discoverAccounts());
     if (sub === 'import') {
       if (flag('--all')) { const imported = service.accounts!.importAll(); if (!service.getSettings().defaultAccountId && imported[0]) service.setDefaultAccount(imported[0].id); return print({ imported }); }
-      if (!id) throw new Error('Name a certificate from `cftunnel account discover` (for example cert.pem.work) or pass --all.');
+      if (!id) throw new Error('Name a certificate from `cftk account discover` (for example cert.pem.work) or pass --all.');
       return print(service.importAccount({ candidateId: id, label: value('--label') }));
     }
     if (sub === 'login') {
@@ -401,7 +409,7 @@ async function account(sub = 'list') {
       }
     }
     if (sub === 'token') return await accountToken(service, args[2] ?? 'status', args[3] ?? value('--account'));
-    if (!id) throw new Error(`Pass an account id: cftunnel account ${sub} <id>. List ids with \`cftunnel account list\`.`);
+    if (!id) throw new Error(`Pass an account id: cftk account ${sub} <id>. List ids with \`cftk account list\`.`);
     if (sub === 'verify') return print(await service.verifyAccount(id));
     if (sub === 'rename') return print(service.renameAccount(id, args[3]));
     if (sub === 'remove') { service.removeAccount(id); return console.log('Account removed.'); }
@@ -414,7 +422,7 @@ async function account(sub = 'list') {
 async function accountToken(service: any, action: string, accountId?: string) {
   if (action === 'status') return printTokenFeatures(flag('--offline') ? service.accessTokenStatus(accountId) : await service.checkAccountToken(accountId));
   if (action === 'clear') { const removed = service.clearAccessToken(accountId ?? ''); return console.log(removed ? 'Removed the saved Access API token.' : 'No Access API token was saved for this account.'); }
-  if (action !== 'set') throw new Error('Usage: cftunnel account token set|status|clear [ACCOUNT]');
+  if (action !== 'set') throw new Error('Usage: cftk account token set|status|clear [ACCOUNT]');
   console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\n  Offline page: Workers Scripts → Edit (account), Workers Routes → Edit and Zone → Read (zone)\n  Traffic numbers: Zone → Read and Analytics → Read (zone)\n  No cache: Cache Rules → Edit and Zone → Read, optionally Cache Purge → Purge (zone)\n  WAF: Zone WAF → Edit and Zone → Read (zone)\n  Hostname routes (private names for WARP): Cloudflare Tunnel → Edit, optionally Zero Trust → Read (account)\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
   const token = await readSecret('API token: ');
   if (!token) throw new Error('No token was entered.');
@@ -463,7 +471,7 @@ function printCredentials(created: any, verb: string) {
   console.log(`CF-Access-Client-Id: ${created.clientId}`);
   console.log(`CF-Access-Client-Secret: ${created.clientSecret}\n`);
   console.log('The secret is shown only this once. Store it in your CI or app secrets now.');
-  console.log(`Allow it on a project with: cftunnel access protect PROJECT --allow-token ${created.id}`);
+  console.log(`Allow it on a project with: cftk access protect PROJECT --allow-token ${created.id}`);
 }
 
 /** Cloudflare Access for custom-domain projects. Runs in this process, so secrets never cross the local HTTP service. */
@@ -475,7 +483,7 @@ async function accessCommand(sub = 'status') {
     if (sub === 'tokens') {
       const { clients } = await service.listAccessClients(account);
       if (flag('--json')) return print(clients);
-      if (!clients.length) return console.log('No service tokens yet. Create one with `cftunnel access token create NAME`.');
+      if (!clients.length) return console.log('No service tokens yet. Create one with `cftk access token create NAME`.');
       console.log(`${pad('ID', 37)} ${pad('NAME', 24)} ${pad('EXPIRES', 12)} USED BY`);
       for (const item of clients) console.log(`${pad(item.id, 37)} ${pad(item.name, 24)} ${pad(item.expiresAt?.slice(0, 10) ?? '-', 12)} ${item.projects.length ? item.projects.map((id: string) => id.slice(0, 8)).join(', ') : '-'}`);
       return;
@@ -483,7 +491,7 @@ async function accessCommand(sub = 'status') {
     if (sub === 'token') {
       const [action, target] = positionals(2);
       if (action === 'create') return printCredentials(await service.createAccessClient(account, target, value('--duration')), 'Created');
-      if (!target || !['rotate', 'revoke'].includes(action)) throw new Error('Usage: cftunnel access token create NAME | rotate ID | revoke ID [--account ID]');
+      if (!target || !['rotate', 'revoke'].includes(action)) throw new Error('Usage: cftk access token create NAME | rotate ID | revoke ID [--account ID]');
       if (action === 'rotate') {
         if (!await confirm(`Rotate service token ${target}? Its current secret stops working immediately.`)) return console.log('Cancelled.');
         return printCredentials(await service.rotateAccessClient(account, target), 'Rotated');
@@ -520,10 +528,10 @@ async function alertsCommand(sub = 'status') {
     if (sub === 'status') {
       const status = await service.alertsStatus(account);
       if (flag('--json')) return print(status);
-      if (!status.enabled) return console.log(`Tunnel health alerts are off for ${status.label}. Turn them on with \`cftunnel alerts telegram\`.`);
+      if (!status.enabled) return console.log(`Tunnel health alerts are off for ${status.label}. Turn them on with \`cftk alerts telegram\`.`);
       console.log(`Tunnel health alerts for ${status.label}: Telegram chat ${status.chat}, since ${status.createdAt?.slice(0, 10)}.`);
       if (status.remoteError) console.log(`Could not check Cloudflare: ${status.remoteError}`);
-      else if (status.remote && !status.remote.policyFound) { process.exitCode = 1; console.log('Cloudflare no longer has this alert. Run `cftunnel alerts telegram` again.'); }
+      else if (status.remote && !status.remote.policyFound) { process.exitCode = 1; console.log('Cloudflare no longer has this alert. Run `cftk alerts telegram` again.'); }
       else if (status.remote) console.log(`Last delivered: ${status.remote.lastSuccess ?? 'not yet'}${status.remote.lastFailure ? `. Last failure: ${status.remote.lastFailure}` : ''}`);
       return;
     }
@@ -554,7 +562,7 @@ async function alertsCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
-/** `cftunnel offline on|off|status [PROJECT]`: an offline page served by a Cloudflare Worker while the tunnel is down. */
+/** `cftk offline on|off|status [PROJECT]`: an offline page served by a Cloudflare Worker while the tunnel is down. */
 async function offlineCommand(sub = 'status') {
   if (!['status', 'on', 'off'].includes(sub)) throw new Error(`Unknown offline command "${sub}". Use status, on, or off.`);
   const service = localService();
@@ -565,7 +573,7 @@ async function offlineCommand(sub = 'status') {
       const status = service.offlineStatus(projectId);
       if (flag('--json')) return print(status);
       if (status.enabled) return console.log(`${status.hostname} shows "${status.title}" when the tunnel is down (Worker ${status.script}, since ${status.createdAt?.slice(0, 10)}).\nMessage: ${status.message}`);
-      return console.log(status.available ? `No offline page for ${status.hostname}. Turn it on with \`cftunnel offline on\`.` : status.reason);
+      return console.log(status.available ? `No offline page for ${status.hostname}. Turn it on with \`cftk offline on\`.` : status.reason);
     }
     if (sub === 'off') {
       const status = service.offlineStatus(projectId);
@@ -586,7 +594,7 @@ async function offlineCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
-/** `cftunnel cache on|off|status [PROJECT]`: a Cache Rule that bypasses Cloudflare's cache for the hostname. */
+/** `cftk cache on|off|status [PROJECT]`: a Cache Rule that bypasses Cloudflare's cache for the hostname. */
 async function cacheCommand(sub = 'status') {
   if (!['status', 'on', 'off'].includes(sub)) throw new Error(`Unknown cache command "${sub}". Use status, on, or off.`);
   const service = localService();
@@ -596,8 +604,8 @@ async function cacheCommand(sub = 'status') {
     if (sub === 'status') {
       const status = service.noCacheStatus(projectId);
       if (flag('--json')) return print(status);
-      if (status.enabled) return console.log(`Cloudflare does not cache ${status.hostname} (since ${status.createdAt?.slice(0, 10)}). Turn caching back on with \`cftunnel cache off\`.`);
-      return console.log(status.available ? `Cloudflare caches ${status.hostname} normally. Turn it off while developing with \`cftunnel cache on\`.` : status.reason);
+      if (status.enabled) return console.log(`Cloudflare does not cache ${status.hostname} (since ${status.createdAt?.slice(0, 10)}). Turn caching back on with \`cftk cache off\`.`);
+      return console.log(status.available ? `Cloudflare caches ${status.hostname} normally. Turn it off while developing with \`cftk cache on\`.` : status.reason);
     }
     if (sub === 'off') {
       const result = await service.disableNoCache(projectId);
@@ -610,7 +618,7 @@ async function cacheCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
-/** `cftunnel replica [PROJECT] [--out DIR] [--origin URL] [--force]`: files for a second connector. */
+/** `cftk replica [PROJECT] [--out DIR] [--origin URL] [--force]`: files for a second connector. */
 async function replicaCommand() {
   const service = localService();
   try {
@@ -622,11 +630,11 @@ async function replicaCommand() {
     console.log(`Wrote ${result.files.join(', ')} to ${result.dir}`);
     for (const warning of result.warnings) console.log(`! ${warning}`);
     console.log('On the other machine, in that folder: `docker compose up -d`, or follow README.txt for systemd.');
-    console.log(`Then \`cftunnel connectors ${projectId.slice(0, 8)}\` here should list two connectors.`);
+    console.log(`Then \`cftk connectors ${projectId.slice(0, 8)}\` here should list two connectors.`);
   } finally { service.close(); }
 }
 
-/** `cftunnel connectors [PROJECT] [--json]`: connectors Cloudflare sees for a tunnel. */
+/** `cftk connectors [PROJECT] [--json]`: connectors Cloudflare sees for a tunnel. */
 async function connectorsCommand() {
   // The background service knows which connector runs here; an older one without this API falls back to a local read.
   const running = await connectDaemon(dataDir);
@@ -644,12 +652,12 @@ async function connectorsCommand() {
       console.log(`${pad(where, 16)} ${connector.connections} connection${connector.connections === 1 ? '' : 's'} (${connector.colos.join(', ') || '-'})  cloudflared ${connector.version ?? '?'} ${connector.arch ?? ''}${connector.originIp && !connector.here ? `  from ${connector.originIp}` : ''}${since}`);
     }
     const others = connectors.filter((connector: any) => !connector.here).length;
-    if (unknown) console.log('The background service is older than this cftunnel, so it cannot say which connector is this computer. Restart it after updating.');
+    if (unknown) console.log('The background service is older than this cftk, so it cannot say which connector is this computer. Restart it after updating.');
     else if (others && !connectors.some((connector: any) => connector.here)) console.log('This computer does not run it right now; the hostname is served by the other machine.');
   } finally { service.close(); }
 }
 
-/** `cftunnel quota [--json]`: Cloudflare limits used per account and zone. */
+/** `cftk quota [--json]`: Cloudflare limits used per account and zone. */
 async function quotaCommand() {
   const service = localService();
   try {
@@ -661,7 +669,7 @@ async function quotaCommand() {
     const bar = (used: number, limit: number) => { const filled = Math.min(10, Math.round(used / limit * 10)); return `${'■'.repeat(filled)}${'□'.repeat(10 - filled)}`; };
     const rules = (label: string, usage: any) => {
       if (usage.error) return `  ${label.padEnd(20)} could not read: ${usage.error}`;
-      const mine = usage.ours ? ` (${usage.ours} by cftunnel)` : '';
+      const mine = usage.ours ? ` (${usage.ours} by cftk)` : '';
       return usage.limit === undefined ? `  ${label.padEnd(20)} ${usage.used} used${mine}` : `  ${label.padEnd(20)} ${bar(usage.used, usage.limit)} ${usage.used} of ${usage.limit}${mine}`;
     };
     const features = (project: any) => [project.access && 'Access', project.offline && 'offline page', project.noCache && 'no cache', project.waf && 'WAF'].filter(Boolean).join(', ') || '—';
@@ -687,7 +695,7 @@ async function quotaCommand() {
   } finally { service.close(); }
 }
 
-/** `cftunnel waf status|set|off|repair [PROJECT]`: WAF presets for a custom domain. */
+/** `cftk waf status|set|off|repair [PROJECT]`: WAF presets for a custom domain. */
 async function wafCommand(sub = 'status') {
   if (!['status', 'set', 'off', 'repair'].includes(sub)) throw new Error(`Unknown waf command "${sub}". Use status, set, off, or repair.`);
   const service = localService();
@@ -695,7 +703,7 @@ async function wafCommand(sub = 'status') {
     const [reference] = positionals(2);
     const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
     const describe = (status: any) => {
-      if (!status.enabled) return status.available ? `No WAF presets for ${status.hostname}. Example: \`cftunnel waf set --scanners on --login-limit on\`.` : status.reason;
+      if (!status.enabled) return status.available ? `No WAF presets for ${status.hostname}. Example: \`cftk waf set --scanners on --login-limit on\`.` : status.reason;
       const lines = [`WAF for ${status.hostname}:`,
         `  Block scanners   ${status.blockScanners ? 'on (/wp-admin, /.env, /.git, /phpmyadmin and similar)' : 'off'}`,
         `  Countries        ${status.countries.length ? `only ${status.countries.join(', ')} (verified bots such as search engines still pass)` : 'all'}`,
@@ -705,7 +713,7 @@ async function wafCommand(sub = 'status') {
     };
     if (sub === 'status') { const status = service.wafStatus(projectId); return flag('--json') ? print(status) : console.log(describe(status)); }
     if (sub === 'off') { const result = await service.disableWaf(projectId); return console.log(result.removed ? `Removed the WAF presets for ${result.hostname}.` : 'This project has no WAF presets.'); }
-    if (sub === 'repair') { const result = await service.repairWaf(projectId); return console.log(`Rebuilt the cftunnel WAF rules for the zone of ${result.hostname}.`); }
+    if (sub === 'repair') { const result = await service.repairWaf(projectId); return console.log(`Rebuilt the cftk WAF rules for the zone of ${result.hostname}.`); }
     const toggle = (name: string) => { const raw = value(name); if (raw === undefined) return undefined; if (['on', 'true', 'yes'].includes(raw)) return true; if (['off', 'false', 'no'].includes(raw)) return false; throw new Error(`${name} takes on or off.`); };
     const input: any = {};
     const scanners = toggle('--scanners'); if (scanners !== undefined) input.blockScanners = scanners;
@@ -722,7 +730,7 @@ async function wafCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
-/** `cftunnel stats [PROJECT] [--hours N]`: edge traffic for a custom domain. */
+/** `cftk stats [PROJECT] [--hours N]`: edge traffic for a custom domain. */
 async function statsCommand() {
   const [reference] = positionals(1);
   const service = localService();
@@ -765,7 +773,7 @@ function sparkline(values: number[]): string {
   return values.map(count => !count ? ' ' : bars[Math.min(bars.length - 1, Math.floor((count / max) * (bars.length - 1)))]).join('');
 }
 
-/** `cftunnel doctor [PROJECT] [--deep] [--json]`: local checks, plus Cloudflare checks with --deep or a project. */
+/** `cftk doctor [PROJECT] [--deep] [--json]`: local checks, plus Cloudflare checks with --deep or a project. */
 async function doctorCommand() {
   const [reference] = positionals(1);
   // Ask the background service when it runs: only it knows which connectors are running, and doctor's
@@ -787,7 +795,7 @@ async function doctorCommand() {
       if (check.fix && check.state !== 'passed') console.log(`      → ${check.fix}`);
     }
     const counts = ['failed', 'warning'].map(state => [state, report.checks.filter((check: any) => check.state === state).length] as const).filter(([, count]) => count);
-    console.log(`\n${counts.length ? counts.map(([state, count]) => `${count} ${state === 'failed' ? 'failed' : `warning${count === 1 ? '' : 's'}`}`).join(', ') : 'All checks passed'}.${deep ? '' : ' Run `cftunnel doctor --deep` to check Cloudflare too.'}`);
+    console.log(`\n${counts.length ? counts.map(([state, count]) => `${count} ${state === 'failed' ? 'failed' : `warning${count === 1 ? '' : 's'}`}`).join(', ') : 'All checks passed'}.${deep ? '' : ' Run `cftk doctor --deep` to check Cloudflare too.'}`);
   } finally { service.close(); }
 }
 
@@ -797,7 +805,7 @@ async function networkCommand(sub = 'list') {
   // The CIDR is the last positional; the project is optional and defaults to the current folder.
   const target = sub === 'list' ? undefined : rest.at(-1);
   const reference = sub === 'list' ? rest[0] : rest.length > 1 ? rest[0] : undefined;
-  if (sub !== 'list' && !target) throw new Error(`Usage: cftunnel network ${sub} [PROJECT] ${sub === 'add' ? 'CIDR|HOSTNAME [--vnet NAME] [--allow-public]' : 'CIDR|HOSTNAME|ROUTE_ID'}`);
+  if (sub !== 'list' && !target) throw new Error(`Usage: cftk network ${sub} [PROJECT] ${sub === 'add' ? 'CIDR|HOSTNAME [--vnet NAME] [--allow-public]' : 'CIDR|HOSTNAME|ROUTE_ID'}`);
   const service = localService();
   try {
     const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
@@ -806,7 +814,7 @@ async function networkCommand(sub = 'list') {
       let hostnames: any[] = []; let hostnameNote: string | undefined;
       try { hostnames = (await service.listHostnameRoutes(projectId)).routes; } catch (error) { hostnameNote = error instanceof Error ? error.message : String(error); }
       if (flag('--json')) return print({ routes, hostnames, ...(hostnameNote ? { hostnameError: hostnameNote } : {}) });
-      if (!routes.length && !hostnames.length) console.log('No network routes. Add one with `cftunnel network add CIDR` or `cftunnel network add HOSTNAME`.');
+      if (!routes.length && !hostnames.length) console.log('No network routes. Add one with `cftk network add CIDR` or `cftk network add HOSTNAME`.');
       if (routes.length) {
         console.log(`${pad('NETWORK', 22)} ${pad('ROUTE ID', 37)} VIRTUAL NETWORK`);
         for (const route of routes) console.log(`${pad(route.network, 22)} ${pad(route.id, 37)} ${route.vnetId ?? '-'}`);
@@ -849,7 +857,7 @@ async function networkCommand(sub = 'list') {
 /** Opens a local port to a TCP custom domain (SSH, RDP, databases) through Cloudflare, with `cloudflared access tcp`. */
 async function connectHostCommand() {
   const [hostname] = positionals(1);
-  if (!hostname) throw new Error('Usage: cftunnel connect HOSTNAME [--port PORT] | cftunnel connect HOSTNAME --ssh-config');
+  if (!hostname) throw new Error('Usage: cftk connect HOSTNAME [--port PORT] | cftk connect HOSTNAME --ssh-config');
   const service = localService();
   let executable: string; let scheme = 'tcp:';
   try {
@@ -885,10 +893,10 @@ async function settings(sub = 'get') {
     if (sub === 'get') {
       const values = service.getSettings() as Record<string, unknown>;
       const key = args[2];
-      if (key && !Object.hasOwn(values, key)) throw new Error(`Unknown setting "${key}". Run cftunnel settings get to list settings.`);
+      if (key && !Object.hasOwn(values, key)) throw new Error(`Unknown setting "${key}". Run cftk settings get to list settings.`);
       return print(key ? values[key] : values);
     }
-    if (sub === 'set') { if (!args[2] || args[3] === undefined) throw new Error('Usage: cftunnel settings set KEY VALUE'); return print(service.updateSettings({ [args[2]]: args[3] }).values); }
+    if (sub === 'set') { if (!args[2] || args[3] === undefined) throw new Error('Usage: cftk settings set KEY VALUE'); return print(service.updateSettings({ [args[2]]: args[3] }).values); }
     throw new Error(`Unknown settings command "${sub}". Use get or set.`);
   } finally { service.close(); }
 }
@@ -900,14 +908,14 @@ async function update() {
     print({ current: state.current, latest: state.latest, available: state.available, installKind: state.installKind, cloudflared: state.cloudflared, error: state.error });
     if (flag('--check') || !state.available) return;
     if (state.installKind !== 'global') return console.log(`Update this copy with: ${state.installCommand}`);
-    if (!await confirm(`Install cftunnel ${state.latest} now?`)) return;
+    if (!await confirm(`Install cftk ${state.latest} now?`)) return;
     const client = await connectDaemon(dataDir);
     if (client) { print(await client.post('/api/updates/install')); console.log('The background service restarts on the new version and resumes running tunnels.'); }
     else { print(await service.updates!.install()); }
   } finally { service.close(); }
 }
 
-/** `cftunnel` with no arguments: pick the native app, the browser dashboard, or the terminal wizard. */
+/** `cftk` with no arguments: pick the native app, the browser dashboard, or the terminal wizard. */
 async function launch() {
   if (!stdin.isTTY) interactiveRequired();
   const running = await connectDaemon(dataDir);
@@ -916,7 +924,7 @@ async function launch() {
   if (choice === 'app') return tray();
   if (choice === 'browser') return openUi({ browser: true });
   if (choice === 'terminal') return runWizard(running ? remoteService(running) : remoteService(await ensureDaemon()));
-  console.log('Invalid choice. Run `cftunnel` again and choose 1, 2, or 3.'); process.exitCode = 2;
+  console.log('Invalid choice. Run `cftk` again and choose 1, 2, or 3.'); process.exitCode = 2;
 }
 
 async function dnsCommand(action?: string) {
@@ -928,7 +936,7 @@ async function dnsCommand(action?: string) {
       if (process.platform === 'darwin' && !flag('--json')) console.log('macOS asks for your password to clear the DNS cache.');
       return print(await service.flushDnsCache());
     }
-    console.log('Usage: cftunnel dns check --project ID | cftunnel dns flush'); process.exitCode = 2;
+    console.log('Usage: cftk dns check --project ID | cftk dns flush'); process.exitCode = 2;
   } finally { service.close(); }
 }
 

@@ -1,7 +1,7 @@
 {
-  "name": "cloudflare-tunnel-kit",
-  "version": "0.3.2",
-  "description": "Safe, reusable Cloudflare Tunnel setup for custom and Laravel projects.",
+  "name": "cloudflare-tool-kit",
+  "version": "0.4.0",
+  "description": "Cloudflare from your terminal and menu bar: tunnels for local apps first, plus Access, WAF, caching, offline pages, traffic stats and private networks.",
   "author": "Field Tech Vietnam (https://field.vn)",
   "repository": {
     "type": "git",
@@ -13,8 +13,9 @@
   },
   "type": "module",
   "bin": {
-    "cf-tunnel": "dist/cli/main.js",
-    "cftunnel": "dist/cli/main.js"
+    "cftk": "dist/cli/main.js",
+    "cftunnel": "dist/cli/main.js",
+    "cf-tunnel": "dist/cli/main.js"
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

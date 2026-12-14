@@ -18,5 +18,5 @@ export function redactValue(value: unknown, key?: string): unknown {
   return value;
 }
 export function aiPrompt(issue: ValidationIssue): string {
-  return `I am configuring cloudflare-tunnel-kit.\nError: ${issue.code}\nField: ${issue.field ?? 'environment'}\nReason: ${issue.reason}\nHow can I fix it? Do not expose secrets.`;
+  return `I am configuring cloudflare-tool-kit.\nError: ${issue.code}\nField: ${issue.field ?? 'environment'}\nReason: ${issue.reason}\nHow can I fix it? Do not expose secrets.`;
 }

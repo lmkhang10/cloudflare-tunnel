@@ -1,4 +1,4 @@
-# Cloudflare Tunnel Kit — shortcuts dễ nhớ
+# Cloudflare Tool Kit — shortcuts dễ nhớ
 .DEFAULT_GOAL := help
 
 NPM ?= npm
@@ -12,9 +12,9 @@ BUMP ?= patch
 .PHONY: help setup global build test init doctor ui tray daemon daemon-stop autostart quick create start stop status npm-login publish-check publish release
 
 help: ## Xem các lệnh
-	@printf "Cloudflare Tunnel Kit\n\n"
+	@printf "Cloudflare Tool Kit\n\n"
 	@printf "  make setup              Cài dependency và build\n"
-	@printf "  make global             Cài CLI global (cf-tunnel và cftunnel)\n"
+	@printf "  make global             Cài CLI global (cftk; cftunnel và cf-tunnel vẫn dùng được)\n"
 	@printf "  make init               Wizard text-only\n"
 	@printf "  make ui                 Mở live UI (chạy ngầm qua background service)\n"
 	@printf "  make tray               Cài/chạy app menu bar (Electron)\n"
@@ -37,8 +37,10 @@ setup: ## Cài dependency và build
 
 global: build ## Đóng gói và cài CLI global từ source hiện tại
 	$(NPM) pack
-	$(NPM) install --global ./cloudflare-tunnel-kit-$(shell node -p "require('./package.json').version").tgz
-	rm -f ./cloudflare-tunnel-kit-*.tgz
+	@# The package was called cloudflare-tunnel-kit before 0.4.0 and owns the same cftunnel command.
+	-$(NPM) uninstall --global cloudflare-tunnel-kit >/dev/null 2>&1
+	$(NPM) install --global ./cloudflare-tool-kit-$(shell node -p "require('./package.json').version").tgz
+	rm -f ./cloudflare-tool-kit-*.tgz
 
 build: ## Build package
 	$(NPM) run build

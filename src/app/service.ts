@@ -128,8 +128,8 @@ export class TunnelKitService {
     const byName = projects.filter(project => project.displayName.toLowerCase() === value.toLowerCase()); if (byName.length === 1) return byName[0].id;
     const byPrefix = value.length >= 4 ? projects.filter(project => project.id.startsWith(value)) : [];
     if (byPrefix.length === 1) return byPrefix[0].id;
-    if (byName.length > 1 || byPrefix.length > 1) throw new Error(`"${value}" matches more than one project. Use the id from \`cftunnel list\`.`);
-    throw new Error(`No project matches "${value}". Run \`cftunnel list\` to see projects.`);
+    if (byName.length > 1 || byPrefix.length > 1) throw new Error(`"${value}" matches more than one project. Use the id from \`cftk list\`.`);
+    throw new Error(`No project matches "${value}". Run \`cftk list\` to see projects.`);
   }
 
   async getProject(id: string): Promise<any> {
@@ -176,8 +176,8 @@ export class TunnelKitService {
     const where = account ? ` in Cloudflare account ${account.label}` : accountId ? '' : ' using the system login';
     const tcp = isTcpOrigin(input.localUrl);
     const warnings = tcp
-      ? [`Anyone with cloudflared can connect to ${input.hostname} unless it is protected. Run \`cftunnel access protect --allow-email LIST\` after setup. Visitors connect with \`${connectCommand(input.hostname)}\`.`]
-      : [`${PUBLIC_WARNING} To require a login, run \`cftunnel access protect --allow-email LIST\` after setup.`, ...originWarnings(input.origin)];
+      ? [`Anyone with cloudflared can connect to ${input.hostname} unless it is protected. Run \`cftk access protect --allow-email LIST\` after setup. Visitors connect with \`${connectCommand(input.hostname)}\`.`]
+      : [`${PUBLIC_WARNING} To require a login, run \`cftk access protect --allow-email LIST\` after setup.`, ...originWarnings(input.origin)];
     if (tcp && input.origin && Object.keys(input.origin).some(key => key !== 'allowPrivateNetwork')) warnings.push('Host header and TLS options apply to HTTP only, so they are ignored for this TCP service.');
     if (input.hostname.split('.').length > 3) warnings.push(`${input.hostname} is more than one level below its domain. Cloudflare's free Universal SSL certificate only covers one level (like app.example.com), so browsers may show a certificate error unless the zone has an advanced certificate.`);
     return this.savePlan('named', { ...input, accountId }, [`Create or reuse tunnel ${input.tunnelName}${where}.`, `Create DNS route ${input.hostname}.`, `Start a connector to ${input.localUrl}.`, ...originEffects(input.origin)], ['cloudflare-resources', 'start-connector'], warnings);
@@ -352,7 +352,7 @@ export class TunnelKitService {
     let origin: OriginOptions | undefined = tunnel?.origin; let allowedEmails: string[] | undefined = tunnel?.allowedEmails;
     if (raw.origin !== undefined) { const parsed = normalizeOriginOptions(raw.origin); if (parsed.issues.length) throw Object.assign(new Error(`${parsed.issues[0].reason} ${parsed.issues[0].fix}`), { issues: parsed.issues }); origin = Object.keys(parsed.options).length ? parsed.options : undefined; }
     if (raw.allowedEmails !== undefined) {
-      if (named) throw new Error('Email protection applies to Quick Tunnels. Protect a custom domain with `cftunnel access protect --allow-email LIST`.');
+      if (named) throw new Error('Email protection applies to Quick Tunnels. Protect a custom domain with `cftk access protect --allow-email LIST`.');
       const parsed = normalizeAllowedEmails(raw.allowedEmails); if (parsed.issues.length) throw Object.assign(new Error(`${parsed.issues[0].reason} ${parsed.issues[0].fix}`), { issues: parsed.issues });
       allowedEmails = parsed.emails.length ? parsed.emails : undefined;
       if (allowedEmails?.length && !sameList(allowedEmails, tunnel?.allowedEmails)) await this.requireFeature('allowedMail', 'Email-protected Quick Tunnels');
@@ -452,7 +452,7 @@ export class TunnelKitService {
     const warnings = [
       'Every device enrolled in this Zero Trust organization can reach this network through this computer. Limit it with a Gateway network policy if that is too wide.',
       ...(excluded.length ? [`WARP leaves ${excluded.join(', ')} out of the tunnel by default. Remove the range from Split Tunnels in the device profile (Zero Trust → Settings → WARP Client), or switch Split Tunnels to Include mode with ${network}.`] : []),
-      ...(this.runningProjectIds().includes(projectId) ? [] : ['The connector is not running, so the route works only after `cftunnel start`.']),
+      ...(this.runningProjectIds().includes(projectId) ? [] : ['The connector is not running, so the route works only after `cftk start`.']),
     ];
     return { network, vnet: options.vnet, warnings };
   }
@@ -462,7 +462,7 @@ export class TunnelKitService {
   async addHostnameRoute(projectId: string, hostname: string): Promise<any> {
     const result = await this.requireEdge().addHostnameRoute(projectId, hostname);
     this.record(projectId, 'service', 'Added hostname route', `${result.route.hostname} now goes through this tunnel for WARP clients.`);
-    if (!this.runningProjectIds().includes(projectId)) result.warnings.push('The connector is not running, so the route works only after `cftunnel start`.');
+    if (!this.runningProjectIds().includes(projectId)) result.warnings.push('The connector is not running, so the route works only after `cftk start`.');
     return result;
   }
   async removeHostnameRoute(projectId: string, target: string): Promise<any> {
@@ -477,7 +477,7 @@ export class TunnelKitService {
     const { routes } = await this.listNetworkRoutes(projectId);
     let normalized: string | undefined; try { normalized = normalizeRouteCidr(target, { allowPublic: true }); } catch { normalized = undefined; }
     const matches = routes.filter(route => route.id === target || route.network === target || route.network === normalized);
-    if (!matches.length) throw new Error(`This project has no route ${target}. See \`cftunnel network list\`.`);
+    if (!matches.length) throw new Error(`This project has no route ${target}. See \`cftk network list\`.`);
     if (matches.length > 1) throw new Error(`${target} is routed in several virtual networks. Remove it by route id instead.`);
     routeValue(await adapter.deleteRoute!(matches[0].id));
     this.record(projectId, 'service', 'Removed network route', `${matches[0].network} no longer goes through this tunnel.`);
@@ -673,7 +673,7 @@ export class TunnelKitService {
     if (!this.edge || !this.store.listTunnels().some((tunnel: any) => tunnel.offline)) return [];
     return this.edge.workersWarnings();
   }
-  /** What cftunnel's edge features use of each Cloudflare limit, per account and zone. Read only. */
+  /** What cftk's edge features use of each Cloudflare limit, per account and zone. Read only. */
   async quota(): Promise<any> { return this.requireEdge().quota(); }
   /** WAF presets for the project's hostname: block scanners, allow only some countries, limit login attempts. */
   wafStatus(projectId: string): any { return this.requireEdge().wafStatus(projectId); }
@@ -711,7 +711,7 @@ export class TunnelKitService {
     if (!this.updates) throw new Error('Update checks are not available.');
     const before = this.updates.snapshot().latest;
     const state = await this.updates.check();
-    if (state.available && state.latest !== before) this.feed.push({ type: 'update-available', title: `cftunnel ${state.latest} is available`, message: state.installKind === 'global' ? 'Install it from the menu bar or Settings → Updates.' : `Update with: ${state.installCommand}`, notify: true });
+    if (state.available && state.latest !== before) this.feed.push({ type: 'update-available', title: `cftk ${state.latest} is available`, message: state.installKind === 'global' ? 'Install it from the menu bar or Settings → Updates.' : `Update with: ${state.installCommand}`, notify: true });
     return state;
   }
 
@@ -808,7 +808,7 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
   });
   const runtime = options.runtime ? { ...options.runtime, logsDir: paths.logsDir, desktopRuntimeDir: paths.runtimeDir } : undefined;
   const updates = runtime && options.version ? new UpdateService({
-    packageName: options.packageName ?? 'cloudflare-tunnel-kit', currentVersion: options.version, nodePath: runtime.nodePath, cliPath: runtime.cliPath,
+    packageName: options.packageName ?? 'cloudflare-tool-kit', currentVersion: options.version, nodePath: runtime.nodePath, cliPath: runtime.cliPath,
     cloudflared: async () => { const found = findExecutable(executable()); const result = await adapter().version(); return { version: result.ok ? result.value.version : undefined, path: found }; },
   }) : undefined;
   const feed = new ActivityFeed(200, event => store.addEvent({ projectId: event.projectId, severity: /failed|gave-up|unhealthy/.test(event.type) ? 'warning' : 'info', type: event.type, title: event.title, message: event.message }));

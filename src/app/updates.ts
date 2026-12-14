@@ -90,10 +90,10 @@ export class UpdateService {
     if (this.state.installing) throw new Error('An update is already being installed.');
     this.state.installing = true;
     try {
-      if (await this.detectInstallKind() !== 'global') throw new Error(`This copy of cftunnel is not a global npm install. Update it with: ${this.state.installCommand}`);
+      if (await this.detectInstallKind() !== 'global') throw new Error(`This copy of cftk is not a global npm install. Update it with: ${this.state.installCommand}`);
       if (!this.state.latest) await this.check();
       const version = this.state.latest;
-      if (!version || !this.state.available) throw new Error('cftunnel is already up to date.');
+      if (!version || !this.state.available) throw new Error('cftk is already up to date.');
       const installed = await this.run(this.npmPath(), ['install', '--global', '--no-audit', '--no-fund', `${this.packageName}@${version}`], 5 * 60_000);
       if (installed.exitCode !== 0) throw new Error(`npm install failed: ${(installed.stderr || installed.stdout).trim().split('\n').slice(-3).join(' ')}`);
       const verified = await this.run(this.nodePath, [this.cliPath, '--version'], 30_000);

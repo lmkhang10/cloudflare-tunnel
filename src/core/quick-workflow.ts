@@ -52,7 +52,7 @@ export class QuickTunnelWorkflow {
   /** cloudflared logs an error for an empty file, so the file sets one option to its default value. */
   private ensureIsolatedConfig(): string {
     const file = this.isolatedConfig!;
-    try { mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, '# Owned by Cloudflare Tunnel Kit. Keeps ~/.cloudflared/config.yml away from Quick Tunnels.\nmetrics-update-freq: 5s\n', { mode: 0o600, flag: 'wx' }); } catch {}
+    try { mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, '# Owned by Cloudflare Tool Kit. Keeps ~/.cloudflared/config.yml away from Quick Tunnels.\nmetrics-update-freq: 5s\n', { mode: 0o600, flag: 'wx' }); } catch {}
     return file;
   }
 

@@ -235,21 +235,21 @@ export class EdgeManager {
         const reason = this.unavailable(tunnel);
         if (reason) { await this.disableOffline(projectId); warnings.push(`The offline page for ${tunnel.offline.hostname} was removed: ${reason}`); }
         else await this.enableOffline(projectId, { title: tunnel.offline.title, message: tunnel.offline.message });
-      } catch (error) { warnings.push(`The offline page did not move to ${tunnel.hostname}: ${message(error)} Run \`cftunnel offline on\` again.`); }
+      } catch (error) { warnings.push(`The offline page did not move to ${tunnel.hostname}: ${message(error)} Run \`cftk offline on\` again.`); }
     }
     if (tunnel?.noCache && tunnel.noCache.hostname !== tunnel.hostname) {
       try {
         const reason = this.unavailable(tunnel, 'cache');
         if (reason) { await this.disableNoCache(projectId); warnings.push(`The no-cache rule for ${tunnel.noCache.hostname} was removed: ${reason}`); }
         else await this.enableNoCache(projectId);
-      } catch (error) { warnings.push(`The no-cache rule did not move to ${tunnel.hostname}: ${message(error)} Run \`cftunnel cache off\` and \`cftunnel cache on\` again.`); }
+      } catch (error) { warnings.push(`The no-cache rule did not move to ${tunnel.hostname}: ${message(error)} Run \`cftk cache off\` and \`cftk cache on\` again.`); }
     }
     if (tunnel?.waf && tunnel.waf.hostname !== tunnel.hostname) {
       try {
         const reason = this.unavailable(tunnel, 'waf');
         if (reason) { await this.disableWaf(projectId); warnings.push(`The WAF rules for ${tunnel.waf.hostname} were removed: ${reason}`); }
         else await this.setWaf(projectId, { blockScanners: tunnel.waf.blockScanners, countries: tunnel.waf.countries ?? [], loginLimit: tunnel.waf.loginLimit ?? null });
-      } catch (error) { warnings.push(`The WAF rules did not move to ${tunnel.hostname}: ${message(error)} Run \`cftunnel waf status\` and set them again.`); }
+      } catch (error) { warnings.push(`The WAF rules did not move to ${tunnel.hostname}: ${message(error)} Run \`cftk waf status\` and set them again.`); }
     }
     return warnings.length ? warnings.join(' ') : undefined;
   }
@@ -348,7 +348,7 @@ export class EdgeManager {
     };
   }
 
-  /** Makes the zone's two cftunnel rules match the saved settings: add, update in place, or delete. Other rules are never touched. */
+  /** Makes the zone's two cftk rules match the saved settings: add, update in place, or delete. Other rules are never touched. */
   private async syncZone(client: CloudflareEdgeClient, zoneId: string): Promise<void> {
     const wanted = this.zoneRules(zoneId);
     const phases = [['http_request_firewall_custom', wanted.protection, PROTECTION_DESCRIPTION], ['http_ratelimit', wanted.loginLimit, LOGIN_LIMIT_DESCRIPTION]] as const;
@@ -363,7 +363,7 @@ export class EdgeManager {
   }
 
   /**
-   * What cftunnel's edge features use of each Cloudflare limit, per account and zone: WAF and Cache Rules per zone,
+   * What cftk's edge features use of each Cloudflare limit, per account and zone: WAF and Cache Rules per zone,
    * and Worker requests today per account. Read only. Accounts without a token are listed with the reason.
    */
   async quota(): Promise<QuotaReport> {
@@ -379,7 +379,7 @@ export class EdgeManager {
       });
       const token = account.accountTag ? this.accounts.accessToken(account.id) : undefined;
       if (!account.accountTag || !token) {
-        return { accountId: account.id, label: account.label, error: account.accountTag ? `No API token saved. Run \`cftunnel account token set ${account.id}\` to see its limits.` : 'Sign in to this account again: its certificate has no account id.', zones: [], projects: own.map(projectRow), warnings: [] } as QuotaAccount;
+        return { accountId: account.id, label: account.label, error: account.accountTag ? `No API token saved. Run \`cftk account token set ${account.id}\` to see its limits.` : 'Sign in to this account again: its certificate has no account id.', zones: [], projects: own.map(projectRow), warnings: [] } as QuotaAccount;
       }
       const client = this.clientFor(token, account.accountTag);
       // Group hostnames by zone, asking Cloudflare once per zone.
@@ -451,7 +451,7 @@ export class EdgeManager {
     const { client } = this.context(tunnel.accountId, 'routes');
     const name = target.trim().toLowerCase().replace(/\.$/, '');
     const route = (await client.hostnameRoutes(tunnel.uuid!)).find(item => item.id === target || item.hostname === name);
-    if (!route) throw new Error(`This project has no hostname route ${target}. See \`cftunnel network list\`.`);
+    if (!route) throw new Error(`This project has no hostname route ${target}. See \`cftk network list\`.`);
     await client.deleteHostnameRoute(route.id);
     return route;
   }
@@ -477,7 +477,7 @@ export class EdgeManager {
     if (tunnel?.kind === 'named' && tunnel.uuid && tunnel.accountId && this.accounts.hasAccessToken(tunnel.accountId)) {
       try { for (const route of await this.hostnameRoutes(projectId)) await this.context(tunnel.accountId, 'routes').client.deleteHostnameRoute(route.id); }
       catch (error) {
-        // A token without Cloudflare Tunnel permission never added routes through cftunnel; stay quiet then.
+        // A token without Cloudflare Tunnel permission never added routes through cftk; stay quiet then.
         if (!(error instanceof EdgeApiError && (error.status === 403 || error.status === 404))) warnings.push(`Could not delete this tunnel's hostname routes: ${message(error)} Remove them in Zero Trust → Networks → Routes.`);
       }
     }
@@ -525,7 +525,7 @@ export class EdgeManager {
     if (isTcpOrigin(tunnel.localUrl)) return `${name} is for websites. SSH, RDP and TCP hostnames are not served over HTTP.`;
     if (!tunnel.accountId) return 'This project is not linked to a saved Cloudflare account.';
     const account = this.store.getAccount(tunnel.accountId);
-    if (!this.accounts.hasAccessToken(account.id)) return `Save an API token for ${account.label} first: cftunnel account token set ${account.id}`;
+    if (!this.accounts.hasAccessToken(account.id)) return `Save an API token for ${account.label} first: cftk account token set ${account.id}`;
     return undefined;
   }
 
@@ -542,14 +542,14 @@ export class EdgeManager {
     if (!account.accountTag) throw new Error(`${account.label} has no Cloudflare account id in its certificate. Sign in to it again first.`);
     const token = this.accounts.accessToken(account.id);
     if (!token) throw new Error(feature === 'routes'
-      ? `Hostname routes need an API token for ${account.label} with the account permission Cloudflare Tunnel → Edit. Run \`cftunnel account token set ${account.id}\`.`
+      ? `Hostname routes need an API token for ${account.label} with the account permission Cloudflare Tunnel → Edit. Run \`cftk account token set ${account.id}\`.`
       : feature === 'waf'
-      ? `WAF protection needs an API token for ${account.label} with Zone WAF → Edit and Zone → Read. Run \`cftunnel account token set ${account.id}\`.`
+      ? `WAF protection needs an API token for ${account.label} with Zone WAF → Edit and Zone → Read. Run \`cftk account token set ${account.id}\`.`
       : feature === 'cache'
-      ? `No cache needs an API token for ${account.label} with Cache Rules → Edit and Zone → Read (Cache Purge → Purge also clears what is cached). Run \`cftunnel account token set ${account.id}\`.`
+      ? `No cache needs an API token for ${account.label} with Cache Rules → Edit and Zone → Read (Cache Purge → Purge also clears what is cached). Run \`cftk account token set ${account.id}\`.`
       : feature === 'analytics'
-      ? `Traffic numbers need an API token for ${account.label} with Zone → Read and Analytics → Read. Run \`cftunnel account token set ${account.id}\`.`
-      : `The offline page needs an API token for ${account.label} with Workers Scripts → Edit, Workers Routes → Edit and Zone → Read. Run \`cftunnel account token set ${account.id}\`.`);
+      ? `Traffic numbers need an API token for ${account.label} with Zone → Read and Analytics → Read. Run \`cftk account token set ${account.id}\`.`
+      : `The offline page needs an API token for ${account.label} with Workers Scripts → Edit, Workers Routes → Edit and Zone → Read. Run \`cftk account token set ${account.id}\`.`);
     return { account, client: this.clientFor(token, account.accountTag) };
   }
 }

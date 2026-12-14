@@ -99,8 +99,8 @@ test('reports when a token cannot manage Access', async () => {
 
 test('protects a custom domain, updates the same application, and removes it', async () => {
   const h = await harness(fakeCloudflare({ clients: [[CLIENT_A, { id: CLIENT_A, name: 'ci' }]] }));
-  assert.match(h.access.status(h.project.id).reason, /cftunnel account token set/);
-  await assert.rejects(h.access.protect(h.project.id, { emails: 'a@x.com' }), /cftunnel account token set/);
+  assert.match(h.access.status(h.project.id).reason, /cftk account token set/);
+  await assert.rejects(h.access.protect(h.project.id, { emails: 'a@x.com' }), /cftk account token set/);
   h.accounts.setAccessToken(h.account.id, TOKEN);
 
   await assert.rejects(h.access.protect(h.project.id, {}), /at least one email or service token/);

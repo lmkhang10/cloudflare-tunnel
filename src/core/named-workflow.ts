@@ -129,7 +129,7 @@ export class NamedTunnelWorkflow {
       const info = await options.cloudflare.info(uuid);
       await runner.step('cloudflare-health', async () => ({ state: info.ok && info.value.connectorState === 'healthy' ? 'succeeded' : 'warning', value: info.ok ? info.value : info.error, effects: [] }));
     }
-    // A TCP hostname is not a web page; visitors reach it with `cftunnel connect`.
+    // A TCP hostname is not a web page; visitors reach it with `cftk connect`.
     const webUrl = `https://${options.hostname}`;
     const publicUrl = isTcpOrigin(this.store.getTunnelForProject(projectId)?.localUrl) ? undefined : webUrl;
     if (options.publicCheck) { const publicHealth = await this.publicCheck(webUrl); await runner.step('public-health', async () => ({ state: publicHealth.reachable ? 'succeeded' : 'warning', value: publicHealth, effects: [] })); }

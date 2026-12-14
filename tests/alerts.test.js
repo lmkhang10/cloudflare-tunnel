@@ -135,7 +135,7 @@ test('replaces earlier alerts, reports delivery, and turns alerts off', async ()
 
 test('explains the missing token and the missing Notifications permission', async () => {
   const none = await harness({ token: false });
-  await assert.rejects(none.manager.setupTelegram(undefined, { botToken: BOT, chatId: CHAT }), /Notifications → Edit.*cftunnel account token set/);
+  await assert.rejects(none.manager.setupTelegram(undefined, { botToken: BOT, chatId: CHAT }), /Notifications → Edit.*cftk account token set/);
   await none.dispose();
   const h = await harness({ alerts: fakeAlerts({ forbidden: true }) });
   await assert.rejects(h.manager.setupTelegram(undefined, { botToken: BOT, chatId: CHAT }), /add the account permission Notifications → Edit/);
