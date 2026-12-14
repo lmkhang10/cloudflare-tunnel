@@ -85,6 +85,8 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel offline on [PROJECT] [--title TEXT] [--message TEXT] | off | status
                               Custom domains: show your own "back soon" page instead of a Cloudflare error whenever the
                               tunnel or the app is down, even with this computer asleep. Runs as a Cloudflare Worker.
+  cftunnel quota [--json]        What custom domains use of Cloudflare's limits: WAF and Cache Rules per zone,
+                              Worker requests today (the offline page). Read only.
   cftunnel waf status|off|repair [PROJECT]
   cftunnel waf set [PROJECT] [--scanners on|off] [--countries VN,SG|off] [--login-limit on|off] [--login-paths /login,...] [--login-requests 10]
                               Custom domains: block vulnerability scanners, allow only some countries, and limit login attempts
@@ -599,6 +601,44 @@ async function cacheCommand(sub = 'status') {
   } finally { service.close(); }
 }
 
+/** `cftunnel quota [--json]`: Cloudflare limits used per account and zone. */
+async function quotaCommand() {
+  const service = localService();
+  try {
+    if (!flag('--json')) console.error('Asking Cloudflare… (read only)');
+    const report = await service.quota();
+    if (flag('--json')) return print(report);
+    if (!report.accounts.length) return console.log('No custom-domain projects yet, so nothing uses Cloudflare limits.');
+    const n = (value: number) => value.toLocaleString('en-US');
+    const bar = (used: number, limit: number) => { const filled = Math.min(10, Math.round(used / limit * 10)); return `${'■'.repeat(filled)}${'□'.repeat(10 - filled)}`; };
+    const rules = (label: string, usage: any) => {
+      if (usage.error) return `  ${label.padEnd(20)} could not read: ${usage.error}`;
+      const mine = usage.ours ? ` (${usage.ours} by cftunnel)` : '';
+      return usage.limit === undefined ? `  ${label.padEnd(20)} ${usage.used} used${mine}` : `  ${label.padEnd(20)} ${bar(usage.used, usage.limit)} ${usage.used} of ${usage.limit}${mine}`;
+    };
+    const features = (project: any) => [project.access && 'Access', project.offline && 'offline page', project.noCache && 'no cache', project.waf && 'WAF'].filter(Boolean).join(', ') || '—';
+    for (const account of report.accounts) {
+      console.log(`\n${account.label}`);
+      if (account.error) { console.log(`  ${account.error}`); continue; }
+      const workers = account.workers;
+      if (workers && 'error' in workers) console.log(`  Worker requests today could not be read: ${workers.error}`);
+      else if (workers) console.log(`  Worker requests today ${bar(workers.requests, workers.limit)} ${n(workers.requests)} of ${n(workers.limit)} (Workers Free; resets at midnight UTC)`);
+      for (const zone of account.zones) {
+        console.log(`\n  ${zone.name}  ${zone.planName ?? zone.plan ?? ''}`);
+        console.log(rules('WAF custom rules', zone.customRules).replace(/^ {2}/, '    '));
+        console.log(rules('Rate limiting rules', zone.rateLimitRules).replace(/^ {2}/, '    '));
+        console.log(rules('Cache Rules', zone.cacheRules).replace(/^ {2}/, '    '));
+        if (zone.plan !== 'free') console.log('    Limits depend on the plan; see Cloudflare\'s dashboard.');
+        const width = Math.max(...zone.projects.map((project: any) => project.hostname.length));
+        for (const project of zone.projects) console.log(`    ${project.hostname.padEnd(width)}  ${features(project)}`);
+        for (const warning of zone.warnings) console.log(`    ! ${warning}`);
+      }
+      for (const project of account.projects) console.log(`  ${project.hostname}  (zone not found)`);
+      for (const warning of account.warnings) console.log(`  ! ${warning}`);
+    }
+  } finally { service.close(); }
+}
+
 /** `cftunnel waf status|set|off|repair [PROJECT]`: WAF presets for a custom domain. */
 async function wafCommand(sub = 'status') {
   if (!['status', 'set', 'off', 'repair'].includes(sub)) throw new Error(`Unknown waf command "${sub}". Use status, set, off, or repair.`);
@@ -836,6 +876,7 @@ async function main() {
   if (command === 'stats') return statsCommand();
   if (command === 'cache') return cacheCommand(args[1]);
   if (command === 'waf') return wafCommand(args[1]);
+  if (command === 'quota') return quotaCommand();
   if (command === 'connect') return connectHostCommand();
   if (command === 'network') return networkCommand(args[1]);
   if (command === 'update') return update();

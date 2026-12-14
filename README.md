@@ -237,6 +237,24 @@ The dashboard's **Edit** drawer has the same settings under **Protection**. The 
 
 `cftunnel doctor --deep` checks that both rules still exist and match; **Check Cloudflare** in the dashboard offers to put them back, and `cftunnel waf repair myapp` does the same.
 
+## Cloudflare limits
+
+The Free plan has limits these features share with whatever you set up yourself in Cloudflare. `cftunnel quota` shows, per account and zone, how much is used, and which project uses which feature:
+
+```text
+truyenfox
+  Worker requests today ■□□□□□□□□□ 7,412 of 100,000 (Workers Free; resets at midnight UTC)
+
+  example.com  Free Website
+    WAF custom rules     ■■■■■■■■□□ 4 of 5 (1 by cftunnel)
+    Rate limiting rules  □□□□□□□□□□ 0 of 1
+    Cache Rules          ■□□□□□□□□□ 1 of 10
+    app.example.com   offline page, WAF
+    shop.example.com  no cache
+```
+
+It warns at 80% and says which feature a full list blocks. The dashboard's **Cloudflare limits** panel shows the same after **Check limits**. Both only read. Limits are listed for Free zones; other plans show what is used. Worker requests count every Worker in the account, since that is what the daily limit counts.
+
 ## Traffic numbers
 
 `cftunnel stats myapp` shows the last 24 hours for a custom domain, as Cloudflare saw it:
@@ -302,6 +320,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel network list\|add\|remove [PROJECT] [CIDR]` | Send a private network through a custom-domain tunnel for WARP clients |
 | `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
 | `cftunnel offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
+| `cftunnel quota [--json]` | How much of Cloudflare's Free limits your custom domains use: WAF and Cache Rules per zone, Worker requests today |
 | `cftunnel waf set\|status\|off\|repair [PROJECT]` | Block scanners, allow only some countries, and limit login attempts with Cloudflare's WAF |
 | `cftunnel cache on\|off\|status [PROJECT]` | Stop Cloudflare caching a custom domain while you develop |
 | `cftunnel stats [PROJECT] [--hours N] [--json]` | Requests, errors, failing paths, countries, response time and bots for a custom domain over the last 1 to 24 hours |

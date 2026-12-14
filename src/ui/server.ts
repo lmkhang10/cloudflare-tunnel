@@ -82,6 +82,7 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (offlineView) return handle(res, async () => call('offlineStatus', id(offlineView[1])));
       const network = url.pathname.match(/^\/api\/projects\/([^/]+)\/network$/);
       if (network) return handle(res, () => call('listNetworkRoutes', id(network[1])));
+      if (url.pathname === '/api/quota') return handle(res, async () => call('quota'));
       const wafView = url.pathname.match(/^\/api\/projects\/([^/]+)\/waf$/);
       if (wafView) return handle(res, async () => call('wafStatus', id(wafView[1])));
       const cacheView = url.pathname.match(/^\/api\/projects\/([^/]+)\/no-cache$/);

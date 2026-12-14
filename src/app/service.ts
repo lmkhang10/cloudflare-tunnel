@@ -597,6 +597,8 @@ export class TunnelKitService {
     if (result.removed) this.record(projectId, 'service', 'No cache off', `Cloudflare caches ${result.hostname} normally again.`);
     return result;
   }
+  /** What cftunnel's edge features use of each Cloudflare limit, per account and zone. Read only. */
+  async quota(): Promise<any> { return this.requireEdge().quota(); }
   /** WAF presets for the project's hostname: block scanners, allow only some countries, limit login attempts. */
   wafStatus(projectId: string): any { return this.requireEdge().wafStatus(projectId); }
   async setWaf(projectId: string, input: any): Promise<any> {

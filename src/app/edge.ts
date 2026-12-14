@@ -1,6 +1,23 @@
 import type { StateStore, SavedTunnel, TunnelNoCache, TunnelOffline, TunnelWaf } from '../persistence/store.js';
 import { DEFAULT_LOGIN_PATHS, LOGIN_LIMIT_DESCRIPTION, LOGIN_LIMIT_PERIOD, PROTECTION_DESCRIPTION, loginLimitRule, normalizeCountries, normalizeLoginPaths, normalizeLoginRequests, protectionExpression } from '../core/waf.js';
-import type { ZoneRule, ZoneRuleInput } from '../providers/cloudflare-edge.js';
+import type { ZoneInfo, ZoneRule, ZoneRuleInput } from '../providers/cloudflare-edge.js';
+import { WORKERS_FREE_DAILY_REQUESTS, ruleUsage, ruleWarnings, workersWarning, zoneLimits, type RuleUsage } from '../core/quota.js';
+
+export interface QuotaProject { projectId: string; name: string; hostname: string; access: boolean; offline: boolean; noCache: boolean; waf: boolean; }
+export interface QuotaZone {
+  zoneId: string; name: string; plan?: string; planName?: string;
+  customRules: RuleUsage & { error?: string }; rateLimitRules: RuleUsage & { error?: string }; cacheRules: RuleUsage & { error?: string };
+  projects: QuotaProject[]; warnings: string[];
+}
+export interface QuotaAccount {
+  accountId: string; label: string; error?: string;
+  /** Worker requests since midnight UTC, against the Workers Free daily limit. */
+  workers?: { requests: number; limit: number; resetsAt: string; scripts: Array<{ name: string; requests: number }> } | { error: string };
+  zones: QuotaZone[];
+  /** Projects whose zone could not be found or read. */
+  projects: QuotaProject[]; warnings: string[];
+}
+export interface QuotaReport { checkedAt: string; accounts: QuotaAccount[]; }
 export type WafRuleState = 'ok' | 'missing' | 'changed' | 'not-used';
 import type { AccountService } from './accounts.js';
 import { CloudflareEdgeClient } from '../providers/cloudflare-edge.js';
@@ -338,6 +355,54 @@ export class EdgeManager {
       // Duplicates from an interrupted earlier run, and rules no project needs any more, are removed.
       for (const extra of want ? ours.slice(1) : ours) await client.deletePhaseRule(zoneId, ruleset!.id, extra.id);
     }
+  }
+
+  /**
+   * What cftunnel's edge features use of each Cloudflare limit, per account and zone: WAF and Cache Rules per zone,
+   * and Worker requests today per account. Read only. Accounts without a token are listed with the reason.
+   */
+  async quota(): Promise<QuotaReport> {
+    const tunnels = this.store.listTunnels().filter(tunnel => tunnel.kind === 'named' && tunnel.hostname && tunnel.accountId);
+    const projects = new Map(this.store.listProjects().map(project => [project.id, project]));
+    const now = this.now(); const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const resetsAt = new Date(dayStart.getTime() + 86_400_000).toISOString();
+    const accounts = await Promise.all(this.store.listAccounts().filter(account => tunnels.some(tunnel => tunnel.accountId === account.id)).map(async account => {
+      const own = tunnels.filter(tunnel => tunnel.accountId === account.id);
+      const projectRow = (tunnel: SavedTunnel): QuotaProject => ({
+        projectId: tunnel.projectId, name: projects.get(tunnel.projectId)?.displayName ?? tunnel.name ?? tunnel.projectId, hostname: tunnel.hostname!,
+        access: Boolean(tunnel.access), offline: Boolean(tunnel.offline), noCache: Boolean(tunnel.noCache), waf: Boolean(tunnel.waf),
+      });
+      const token = account.accountTag ? this.accounts.accessToken(account.id) : undefined;
+      if (!account.accountTag || !token) {
+        return { accountId: account.id, label: account.label, error: account.accountTag ? `No API token saved. Run \`cftunnel account token set ${account.id}\` to see its limits.` : 'Sign in to this account again: its certificate has no account id.', zones: [], projects: own.map(projectRow), warnings: [] } as QuotaAccount;
+      }
+      const client = this.clientFor(token, account.accountTag);
+      // Group hostnames by zone, asking Cloudflare once per zone.
+      const zones: Array<{ info: ZoneInfo; tunnels: SavedTunnel[] }> = []; const unknown: SavedTunnel[] = []; let lookupError: string | undefined;
+      for (const tunnel of own) {
+        const host = tunnel.hostname!.toLowerCase();
+        const known = zones.find(zone => host === zone.info.name || host.endsWith(`.${zone.info.name}`));
+        if (known) { known.tunnels.push(tunnel); continue; }
+        const info = await client.findZone(host).catch(error => { lookupError = message(error); return undefined; });
+        if (info) zones.push({ info, tunnels: [tunnel] }); else unknown.push(tunnel);
+      }
+      const workers = await client.workersUsage(dayStart).then(usage => ({ ...usage, limit: WORKERS_FREE_DAILY_REQUESTS, resetsAt }), error => ({ error: message(error) }));
+      const zoneRows: QuotaZone[] = await Promise.all(zones.map(async ({ info, tunnels: members }) => {
+        const limits = zoneLimits(info.plan);
+        const [custom, rate, cache] = await Promise.allSettled([client.phaseRuleset(info.id, 'http_request_firewall_custom'), client.phaseRuleset(info.id, 'http_ratelimit'), client.cacheRuleset(info.id)]);
+        const usage = (result: PromiseSettledResult<{ rules: Array<{ description: string }> } | undefined>, limit?: number) => result.status === 'fulfilled' ? ruleUsage(result.value?.rules, limit) : { error: message(result.reason), used: 0, ours: 0, limit };
+        const row = {
+          zoneId: info.id, name: info.name, plan: info.plan, planName: info.planName,
+          customRules: usage(custom, limits.customRules), rateLimitRules: usage(rate, limits.rateLimitRules), cacheRules: usage(cache, limits.cacheRules),
+          projects: members.map(projectRow).sort((x, y) => x.hostname.localeCompare(y.hostname)), warnings: [] as string[],
+        };
+        row.warnings = ruleWarnings(info.name, row);
+        return row;
+      }));
+      const warnings = [lookupError && `Could not find the zone of ${unknown.map(tunnel => tunnel.hostname).join(', ')}: ${lookupError}`, !lookupError && unknown.length && `No zone in this account holds ${unknown.map(tunnel => tunnel.hostname).join(', ')}.`, 'requests' in workers && workersWarning(workers.requests)].filter(Boolean) as string[];
+      return { accountId: account.id, label: account.label, workers, zones: zoneRows, projects: unknown.map(projectRow), warnings } as QuotaAccount;
+    }));
+    return { checkedAt: now.toISOString(), accounts };
   }
 
   /** Called when a project is deleted. Returns a warning when something could not be removed from Cloudflare. */

@@ -2,6 +2,7 @@ const API = 'https://api.cloudflare.com/client/v4';
 
 export interface WorkerRoute { id: string; pattern: string; script?: string; }
 export interface TrafficGroup { count: number; status?: number; hour?: string; }
+export interface ZoneInfo { id: string; name: string; plan?: string; planName?: string; }
 export type WafPhase = 'http_request_firewall_custom' | 'http_ratelimit';
 export interface ZoneRule { id: string; description: string; expression: string; action: string; enabled: boolean; ratelimit?: { characteristics: string[]; period: number; requestsPerPeriod: number; mitigationTimeout: number }; }
 export interface ZoneRuleset { id: string; rules: ZoneRule[]; }
@@ -41,15 +42,31 @@ export class CloudflareEdgeClient {
   async verify(): Promise<void> { await this.rest('GET', `/accounts/${this.accountTag}/workers/scripts`); }
 
   /** The zone in this account that holds `hostname`: the longest matching zone name wins. */
-  async zoneIdFor(hostname: string): Promise<string | undefined> {
+  async zoneIdFor(hostname: string): Promise<string | undefined> { return (await this.findZone(hostname))?.id; }
+
+  /** The zone that holds a hostname, with its name and plan (`free`, `pro`, `business`, `enterprise`). */
+  async findZone(hostname: string): Promise<ZoneInfo | undefined> {
     const labels = hostname.toLowerCase().split('.');
     for (let i = 0; i < labels.length - 1; i++) {
       const name = labels.slice(i).join('.');
       const zones = await this.rest('GET', `/zones?name=${encodeURIComponent(name)}&account.id=${encodeURIComponent(this.accountTag)}`) as any[];
       const zone = (Array.isArray(zones) ? zones : []).find(item => String(item?.name ?? '').toLowerCase() === name && (!item?.account?.id || item.account.id === this.accountTag));
-      if (zone?.id) return String(zone.id);
+      if (zone?.id) return { id: String(zone.id), name: String(zone.name), plan: String(zone.plan?.legacy_id ?? '') || undefined, planName: zone.plan?.name ? String(zone.plan.name) : undefined };
     }
     return undefined;
+  }
+
+  /** Worker requests in the account since `since` (a UTC day), per script. The Workers Free limit counts every script. */
+  async workersUsage(since: Date): Promise<{ requests: number; scripts: Array<{ name: string; requests: number }> }> {
+    const query = `query WorkersUsage($accountTag: string, $since: Date) {
+  viewer { accounts(filter: { accountTag: $accountTag }) { usage: workersInvocationsAdaptive(limit: 100, filter: { date_geq: $since }) { sum { requests } dimensions { scriptName } } } }
+}`;
+    const data = await this.graphql(query, { accountTag: this.accountTag, since: since.toISOString().slice(0, 10) });
+    const rows = (data?.viewer?.accounts?.[0]?.usage ?? []) as any[];
+    const byScript = new Map<string, number>();
+    for (const row of rows) { const name = String(row.dimensions?.scriptName ?? ''); byScript.set(name, (byScript.get(name) ?? 0) + Number(row.sum?.requests ?? 0)); }
+    const scripts = [...byScript.entries()].map(([name, requests]) => ({ name, requests })).sort((a, b) => b.requests - a.requests);
+    return { requests: scripts.reduce((sum, item) => sum + item.requests, 0), scripts };
   }
 
   /** Uploads (or replaces) an ES module Worker with a single file. */

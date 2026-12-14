@@ -45,6 +45,10 @@ ${icons}
     <div class="panel-head"><div><h2 id="env-title">Environment</h2><p class="muted" id="env-checked">Checks Node.js, cloudflared, your Cloudflare accounts, and launch at login.</p></div><div class="row-actions"><button class="btn ghost sm" data-action="doctor">Run checks</button><button class="btn ghost sm" data-action="doctor-deep" title="Ask Cloudflare about each account and custom domain: certificate, API token, DNS, Access, alerts and routes. Read only.">Check Cloudflare</button></div></div>
     <div class="checks" id="checks"><div class="check"><i class="dot"></i><div><b>Not checked yet</b><span>Checks run when the page opens.</span></div></div></div>
   </section>
+  <section class="panel compact" aria-labelledby="quota-title">
+    <div class="panel-head"><div><h2 id="quota-title">Cloudflare limits</h2><p class="muted" id="quota-checked">What your custom domains use of the Free plan: WAF and Cache Rules per zone, and Worker requests today.</p></div><div class="row-actions"><button class="btn ghost sm" data-action="quota" title="Asks Cloudflare. Read only.">Check limits</button></div></div>
+    <div id="quota" class="quota"></div>
+  </section>
 </main>
 <footer class="credit"><a href="https://field.vn" target="_blank" rel="noopener"><img src="/logo.png" alt="" width="14" height="14">Built by <b>Field Tech Vietnam</b><span>·</span>Web &amp; system development to Japanese standards<span>·</span>field.vn →</a></footer>
 
@@ -253,6 +257,13 @@ input[aria-invalid=true]{border-color:var(--danger)}
 .kv{display:grid;grid-template-columns:150px 1fr;gap:6px var(--sp-3);font-size:var(--fs-sm)}.kv>span{color:var(--text-2)}
 .check-action{margin-top:6px;justify-self:start}
 .traffic{display:grid;gap:var(--sp-2)}
+.quota{display:grid;gap:var(--sp-4);padding:0 var(--sp-5) var(--sp-4)}.quota:empty{display:none}
+.quota-account h3{margin:0 0 var(--sp-2);font-size:var(--fs-md,15px)}.quota-zone{margin-top:var(--sp-3);display:grid;gap:6px}
+.quota-zone-head{display:flex;gap:var(--sp-2);align-items:baseline}
+.meter-row{display:grid;grid-template-columns:minmax(180px,260px) 1fr auto;gap:var(--sp-3);align-items:center;font-size:var(--fs-sm)}
+.meter{height:8px;border-radius:4px;background:var(--surface-3);overflow:hidden}.meter i{display:block;height:100%;background:var(--success)}
+.meter.high i{background:var(--warning)}.meter.full i{background:var(--danger)}
+.quota-projects{width:100%;border-collapse:collapse;font-size:var(--fs-sm);margin-top:4px}.quota-projects td{padding:4px 0;border-top:1px solid var(--border)}.quota-projects td:first-child{width:45%;font-family:var(--mono);font-size:var(--fs-xs)}
 .traffic-finding{padding:6px 10px;border-left:3px solid var(--warning);background:var(--warning-soft);border-radius:4px;font-size:var(--fs-sm)}
 .traffic-paths table{width:100%;border-collapse:collapse;margin-top:4px;font-size:var(--fs-xs);table-layout:fixed}
 .traffic-paths td{padding:3px 6px 3px 0;border-top:1px solid var(--border)}.traffic-paths .status{width:38px;font-weight:600}.traffic-paths .num{width:56px;text-align:right;padding-right:12px;font-variant-numeric:tabular-nums}
@@ -675,6 +686,28 @@ function renderChecks(){const checks=lastChecks||[];if(!checks.length)return;
   const attention=problems.length?'<div class="check-attention">'+problems.map(checkHtml).join('')+'</div>':'';
   const body=checksExpanded?'<div class="checks-all">'+checks.map(checkHtml).join('')+'</div>':section('',groups.filter(g=>!g.scope))+section('Accounts',groups.filter(g=>g.scope&&accountLabels.has(g.scope)))+section('Projects',groups.filter(g=>g.scope&&!accountLabels.has(g.scope)));
   q('#checks').innerHTML=summary+attention+body}
+/** Cloudflare limits, read on demand: each check asks Cloudflare about every account and zone. */
+async function loadQuota(button){const label=button&&button.innerHTML;if(button){button.disabled=true;button.innerHTML='<span class="spinner" aria-hidden="true"></span>Checking…'}
+  try{const r=await api('/api/quota');q('#quota').innerHTML=quotaHtml(r);q('#quota-checked').textContent='Checked '+new Date(r.checkedAt).toLocaleTimeString()+'. Read only.'}
+  catch(e){q('#quota').innerHTML='<div class="notice danger">'+esc(e.message)+'</div>'}
+  finally{if(button){button.disabled=false;button.innerHTML=label}}}
+function meter(used,limit,label){if(limit===undefined)return '<div class="meter-row"><span>'+esc(label)+'</span><span class="hint">'+used+' used</span></div>';
+  const share=Math.min(1,used/limit),cls=used>=limit?'full':share>=0.8?'high':'';
+  return '<div class="meter-row"><span>'+esc(label)+'</span><span class="meter '+cls+'" role="meter" aria-valuemin="0" aria-valuemax="'+limit+'" aria-valuenow="'+used+'" aria-label="'+esc(label)+'"><i style="width:'+Math.round(share*100)+'%"></i></span><b>'+used.toLocaleString()+' / '+limit.toLocaleString()+'</b></div>'}
+function rulesMeter(u,label){if(u.error)return '<div class="meter-row"><span>'+esc(label)+'</span><span class="hint">Could not read: '+esc(u.error)+'</span></div>';return meter(u.used,u.limit,label+(u.ours?' ('+u.ours+' by cftunnel)':''))}
+function quotaHtml(r){if(!r.accounts.length)return '<p class="hint">No custom-domain projects yet, so nothing uses Cloudflare limits.</p>';
+  const feats=p=>[p.access&&'Access',p.offline&&'Offline page',p.noCache&&'No cache',p.waf&&'WAF'].filter(Boolean).map(f=>'<span class="badge">'+f+'</span>').join(' ')||'<span class="hint">—</span>';
+  return r.accounts.map(a=>{let h='<div class="quota-account"><h3>'+esc(a.label)+'</h3>';
+    if(a.error)return h+'<p class="hint">'+esc(a.error)+'</p></div>';
+    if(a.workers&&a.workers.error)h+='<p class="hint">Worker requests today could not be read: '+esc(a.workers.error)+'</p>';
+    else if(a.workers)h+=meter(a.workers.requests,a.workers.limit,'Worker requests today (resets at midnight UTC)');
+    for(const z of a.zones){h+='<div class="quota-zone"><div class="quota-zone-head"><b>'+esc(z.name)+'</b><span class="hint">'+esc(z.planName||z.plan||'')+'</span></div>'
+      +rulesMeter(z.customRules,'WAF custom rules')+rulesMeter(z.rateLimitRules,'Rate limiting rules')+rulesMeter(z.cacheRules,'Cache Rules')
+      +(z.plan!=='free'?'<p class="hint">Limits depend on the plan; see Cloudflare\'s dashboard.</p>':'')
+      +z.warnings.map(w=>'<div class="traffic-finding">'+esc(w)+'</div>').join('')
+      +'<table class="quota-projects">'+z.projects.map(p=>'<tr><td>'+esc(p.hostname)+'</td><td>'+feats(p)+'</td></tr>').join('')+'</table></div>'}
+    h+=a.projects.map(p=>'<p class="hint">'+esc(p.hostname)+': zone not found.</p>').join('')+a.warnings.map(w=>'<div class="traffic-finding">'+esc(w)+'</div>').join('');
+    return h+'</div>'}).join('')}
 /* Manual runs (from a button) get visible feedback: busy buttons, a summary toast, and the panel scrolled into view. */
 async function doctor(manual,deep){
   const buttons=qa(deep?'[data-action="doctor-deep"]':'[data-action="doctor"]');
@@ -733,6 +766,7 @@ document.addEventListener('click',async e=>{
   if(t.dataset.action==='doctor')return doctor(true);
   if(t.dataset.action==='doctor-deep')return doctor(true,true);
   if(t.dataset.action==='doctor-fix')return doctorFix(t);
+  if(t.dataset.action==='quota')return loadQuota(t);
   if(t.dataset.action==='checks-expand'){checksExpanded=!checksExpanded;return renderChecks()}
   if(t.dataset.action==='dns-flush'){e.preventDefault();return flushDns(t)}
   if(t.dataset.dnsCheck){closeMenus();return checkDns(t.dataset.dnsCheck,t)}

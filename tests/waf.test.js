@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   AccountService, CloudflareEdgeClient, EdgeManager, LOGIN_LIMIT_DESCRIPTION, PROTECTION_DESCRIPTION, StateStore, createServer, deepChecks,
-  loginLimitRule, normalizeCountries, normalizeLoginPaths, normalizeLoginRequests, openStateDatabase, protectionExpression, scannerExpression,
+  QUOTA_WARNING_SHARE, loginLimitRule, normalizeCountries, ruleUsage, ruleWarnings, workersWarning, normalizeLoginPaths, normalizeLoginRequests, openStateDatabase, protectionExpression, scannerExpression,
 } from '../dist/index.js';
 
 const TOKEN = 'W'.repeat(40); const ACCOUNT_TAG = 'c'.repeat(32); const ZONE = 'y'.repeat(32);
-const CUSTOM = 'http_request_firewall_custom'; const RATE = 'http_ratelimit';
+const CUSTOM = 'http_request_firewall_custom'; const RATE = 'http_ratelimit'; const CACHE = 'http_request_cache_settings';
 
 /** An in-memory Cloudflare with zone rulesets for custom rules and rate limiting, and the zone lookup. */
 function fakeCloudflare({ custom = [], rate, fail } = {}) {
@@ -23,7 +23,8 @@ function fakeCloudflare({ custom = [], rate, fail } = {}) {
     state.calls.push(`${method} ${api}`);
     if (init.headers?.Authorization !== `Bearer ${TOKEN}`) return error(403, 'Authentication error', 10000);
     if (fail && method !== 'GET' && fail(method, api)) return error(400, fail(method, api));
-    if (api === '/zones') return ok(searchParams.get('name') === 'example.com' ? [{ id: ZONE, name: 'example.com' }] : []);
+    if (api === '/zones') return ok(searchParams.get('name') === 'example.com' ? [{ id: ZONE, name: 'example.com', plan: { legacy_id: 'free', name: 'Free Website' } }] : []);
+    if (api === '/graphql') { const body = JSON.parse(init.body); state.graphql = body; return new Response(JSON.stringify({ data: { viewer: { accounts: [{ usage: [{ sum: { requests: 85000 }, dimensions: { scriptName: 'cftunnel-offline-app' } }, { sum: { requests: 1000 }, dimensions: { scriptName: 'other' } }] }] } } }), { status: 200 }); }
     const entry = api.match(new RegExp(`^/zones/${ZONE}/rulesets/phases/([a-z_]+)/entrypoint$`));
     if (entry) return state.phases[entry[1]] ? ok(state.phases[entry[1]]) : error(404, `could not find entrypoint ruleset in the ${entry[1]} phase`, 10003);
     if (api === `/zones/${ZONE}/rulesets` && method === 'POST') {
@@ -158,4 +159,36 @@ test('the dashboard reads and changes WAF presets', async () => {
     assert.equal((await post(`${base}/waf`, { loginLimit: null })).loginLimit, undefined);
     assert.equal((await post(`${base}/waf/off`, {})).removed, true);
   } finally { server.close(); await h.dispose(); }
+});
+
+test('quota counts rules per zone, tells cftunnel rules apart and warns before limits', async () => {
+  const cloudflare = fakeCloudflare({ custom: [...theirs, { id: 'm2', description: 'a' }, { id: 'm3', description: 'b' }, { id: 'm4', description: 'c' }] });
+  cloudflare.phases[CACHE] = { id: 'rs-cache', rules: [{ id: 'c1', description: 'cftunnel: no cache for app.example.com', action: 'set_cache_settings' }] };
+  const h = await harness({ cloudflare, hosts: ['app.example.com', 'shop.example.com', 'app.other.test'] });
+  h.store.setTunnelWaf(h.store.getTunnelForProject(h.project.id).id, { zoneId: ZONE, hostname: 'app.example.com', blockScanners: true, updatedAt: 'x' });
+  const report = await h.edge.quota();
+  const [account] = report.accounts;
+  assert.equal(account.label, 'work');
+  assert.deepEqual(account.workers, { requests: 86000, limit: 100000, resetsAt: '2026-12-15T00:00:00.000Z', scripts: [{ name: 'cftunnel-offline-app', requests: 85000 }, { name: 'other', requests: 1000 }] });
+  assert.equal(cloudflare.graphql.variables.since, '2026-12-14', 'counted from midnight UTC');
+  const [zone] = account.zones;
+  assert.equal(zone.name, 'example.com'); assert.equal(zone.plan, 'free');
+  assert.deepEqual(zone.customRules, { used: 4, ours: 0, limit: 5 }); assert.deepEqual(zone.rateLimitRules, { used: 0, ours: 0, limit: 1 }); assert.deepEqual(zone.cacheRules, { used: 1, ours: 1, limit: 10 });
+  assert.deepEqual(zone.projects.map(project => [project.hostname, project.waf]), [['app.example.com', true], ['shop.example.com', false]]);
+  assert.deepEqual(zone.warnings, ['example.com uses 4 of 5 WAF custom rules.']);
+  assert.deepEqual(account.projects.map(project => project.hostname), ['app.other.test'], 'a hostname without a zone is still listed');
+  assert.match(account.warnings.join(' '), /No zone in this account holds app\.other\.test/);
+  assert.match(account.warnings.join(' '), /86% of today's free requests/);
+  assert.equal(cloudflare.calls.filter(call => !call.startsWith('GET ') && call !== 'POST /graphql').length, 0, 'read only');
+  await h.dispose();
+});
+
+test('quota warnings say which feature a full rule list blocks', () => {
+  assert.deepEqual(ruleUsage([{ description: 'cftunnel: protection' }, { description: 'mine' }], 5), { used: 2, ours: 1, limit: 5 });
+  const full = ruleWarnings('z.com', { customRules: { used: 5, ours: 0, limit: 5 }, rateLimitRules: { used: 1, ours: 1, limit: 1 }, cacheRules: { used: 2, ours: 0 } });
+  assert.match(full[0], /uses all 5 WAF custom rules, so WAF presets \(block scanners, countries\) cannot be turned on/);
+  assert.match(full[1], /cftunnel's own rule is one of them and keeps working/);
+  assert.equal(full.length, 2, 'no limit known, no warning');
+  assert.equal(workersWarning(100000 * QUOTA_WARNING_SHARE - 1), undefined);
+  assert.match(workersWarning(100000), /error 1027 until midnight UTC/);
 });
