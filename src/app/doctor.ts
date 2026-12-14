@@ -72,7 +72,7 @@ async function accountChecks(ports: DoctorPorts, account: SavedAccount, tunnels:
     const needed = [usesAccess && 'Access', usesAlerts && 'alerts', usesOffline && 'offline pages', usesCache && 'no-cache rules'].filter(Boolean).join(', ').replace(/^./, char => char.toUpperCase()).replace(/, ([^,]*)$/, ' and $1');
     checks.push(needed
       ? { scope, name: 'API token', state: 'failed', detail: `${needed} are set up, but no API token is saved, so they cannot be changed or checked.`, fix: `cftunnel account token set ${account.id}` }
-      : { scope, name: 'API token', state: 'skipped', detail: 'None saved. Access, alerts, offline pages and traffic numbers need one.', fix: `cftunnel account token set ${account.id}` });
+      : { scope, name: 'API token', state: 'skipped', detail: 'None saved. Access, alerts, offline pages, no cache and traffic numbers need one.', fix: `cftunnel account token set ${account.id}` });
   } else {
     const [accessReason, alertsReason, edge] = await Promise.all([
       ports.access ? ports.access.checkToken(account.id, token).catch(errorText) : Promise.resolve('not available'),
