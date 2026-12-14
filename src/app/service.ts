@@ -111,7 +111,7 @@ export class TunnelKitService {
       const dns = observed.state === 'running' ? this.localDns.get(project.id)?.result : undefined;
       const dnsWarning = dns && dns.hostname === tunnel?.hostname ? dns.issue : undefined;
       const tcp = tunnel?.kind === 'named' && isTcpOrigin(tunnel.localUrl);
-      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, transport: tcp ? new URL(tunnel!.localUrl!).protocol.slice(0, -1) : 'http', connect: tcp && tunnel?.hostname ? connectCommand(tunnel.hostname) : undefined, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname && !tcp ? `https://${tunnel.hostname}` : undefined), processState: observed.state, edge: edge?.state, edgeConnections: edge?.connections, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning, protected: Boolean(tunnel?.allowedEmails?.length || tunnel?.access), offlinePage: Boolean(tunnel?.offline), noCache: Boolean(tunnel?.noCache), origin: tunnel?.origin };
+      return { ...project, status, kind: tunnel?.kind, hostname: tunnel?.hostname, tunnelName: tunnel?.name, localUrl: tunnel?.localUrl, transport: tcp ? new URL(tunnel!.localUrl!).protocol.slice(0, -1) : 'http', connect: tcp && tunnel?.hostname ? connectCommand(tunnel.hostname) : undefined, publicUrl: session?.ephemeralUrlExpired ? undefined : session?.ephemeralUrl ?? (observed.state === 'running' && tunnel?.hostname && !tcp ? `https://${tunnel.hostname}` : undefined), processState: observed.state, edge: edge?.state, edgeConnections: edge?.connections, accountId: tunnel?.accountId, accountLabel: tunnel?.accountId ? labels.get(tunnel.accountId) : undefined, hasTunnel: Boolean(tunnel?.uuid), dnsWarning, protected: Boolean(tunnel?.allowedEmails?.length || tunnel?.access), offlinePage: Boolean(tunnel?.offline), noCache: Boolean(tunnel?.noCache), waf: Boolean(tunnel?.waf), origin: tunnel?.origin };
     }));
     return rows;
   }
@@ -376,7 +376,7 @@ export class TunnelKitService {
         }
       }
       if (named && tunnel?.access && hostname !== tunnel.hostname && this.access) { const moved = await this.access.followHostname(projectId); if (moved) warnings.push(moved); }
-      if (named && (tunnel?.offline || tunnel?.noCache) && hostname !== tunnel.hostname && this.edge) { const moved = await this.edge.followHostname(projectId); if (moved) warnings.push(moved); }
+      if (named && (tunnel?.offline || tunnel?.noCache || tunnel?.waf) && hostname !== tunnel.hostname && this.edge) { const moved = await this.edge.followHostname(projectId); if (moved) warnings.push(moved); }
     }
     return { project: (await this.listProjects()).find(item => item.id === projectId), restarted: Boolean(result), result, dns, warnings };
   }
@@ -388,7 +388,7 @@ export class TunnelKitService {
     const tunnel = this.store.getTunnelForProject(projectId);
     const warnings: string[] = []; let cloudflare: any;
     if (tunnel?.access && this.access) { const kept = await this.access.removeForProject(projectId); if (kept) warnings.push(kept); }
-    if ((tunnel?.offline || tunnel?.noCache) && this.edge) { const kept = await this.edge.removeForProject(projectId); if (kept) warnings.push(kept); }
+    if ((tunnel?.offline || tunnel?.noCache || tunnel?.waf) && this.edge) { const kept = await this.edge.removeForProject(projectId); if (kept) warnings.push(kept); }
     if (tunnel?.kind === 'named' && tunnel.uuid) { const kept = await this.removeNetworkRoutes(projectId); if (kept) warnings.push(kept); }
     if (tunnel?.kind === 'named' && tunnel.uuid) {
       cloudflare = await this.track('named', () => this.namedWorkflow.removeResources(projectId));
@@ -548,20 +548,20 @@ export class TunnelKitService {
    * CLI only: the token is read from the terminal, checked against each feature that uses it, and written to a 0600
    * file when at least one works. Returns which features the token covers.
    */
-  async saveAccountToken(accountId: string, token: string): Promise<{ accountId: string; label: string; access: string; alerts: string; workers: string; cache: string; analytics: string }> {
+  async saveAccountToken(accountId: string, token: string): Promise<{ accountId: string; label: string; access: string; alerts: string; workers: string; cache: string; analytics: string; waf: string }> {
     const id = this.requireAccess().resolveAccountId(accountId); const account = this.store.getAccount(id);
-    const unavailable = { workers: 'Not available.', cache: 'Not available.', analytics: 'Not available.' };
+    const unavailable = { workers: 'Not available.', cache: 'Not available.', analytics: 'Not available.', waf: 'Not available.' };
     const [access, alerts, edge] = await Promise.all([this.requireAccess().checkToken(id, token), this.alerts ? this.alerts.checkToken(id, token) : Promise.resolve('Not available.'), this.edge ? this.edge.checkFeatures(id, token) : Promise.resolve(unavailable)]);
     if (access && alerts && edge.workers && edge.cache && edge.analytics) throw new Error(`The token works for none of the features.\n- Access: ${access}\n- Alerts: ${alerts}\n- Offline page (Workers): ${edge.workers}\n- No cache (Cache Rules): ${edge.cache}\n- Traffic (Analytics): ${edge.analytics}`);
     this.requireAccounts().setAccessToken(id, token);
-    return { accountId: id, label: account.label, access: access ?? 'ready', alerts: alerts ?? 'ready', workers: edge.workers ?? 'ready', cache: edge.cache ?? 'ready', analytics: edge.analytics ?? 'ready' };
+    return { accountId: id, label: account.label, access: access ?? 'ready', alerts: alerts ?? 'ready', workers: edge.workers ?? 'ready', cache: edge.cache ?? 'ready', analytics: edge.analytics ?? 'ready', waf: edge.waf ?? 'ready' };
   }
   /** Read only: which features the saved token covers, checked with Cloudflare. */
   async checkAccountToken(accountId?: string): Promise<any> {
     const id = this.requireAccess().resolveAccountId(accountId); const token = this.requireAccounts().accessToken(id);
     if (!token) throw new Error(`No API token is saved for ${this.store.getAccount(id).label}.`);
-    const [access, alerts, edge] = await Promise.all([this.requireAccess().checkToken(id, token), this.alerts ? this.alerts.checkToken(id, token) : Promise.resolve('Not available.'), this.edge ? this.edge.checkFeatures(id, token) : Promise.resolve({ workers: 'Not available.', cache: 'Not available.', analytics: 'Not available.' })]);
-    return { ...this.accessTokenStatus(id), access: access ?? 'ready', alerts: alerts ?? 'ready', workers: edge.workers ?? 'ready', cache: edge.cache ?? 'ready', analytics: edge.analytics ?? 'ready' };
+    const [access, alerts, edge] = await Promise.all([this.requireAccess().checkToken(id, token), this.alerts ? this.alerts.checkToken(id, token) : Promise.resolve('Not available.'), this.edge ? this.edge.checkFeatures(id, token) : Promise.resolve({ workers: 'Not available.', cache: 'Not available.', analytics: 'Not available.', waf: 'Not available.' })]);
+    return { ...this.accessTokenStatus(id), access: access ?? 'ready', alerts: alerts ?? 'ready', workers: edge.workers ?? 'ready', cache: edge.cache ?? 'ready', analytics: edge.analytics ?? 'ready', waf: edge.waf ?? 'ready' };
   }
   clearAccessToken(accountId: string): boolean { return this.requireAccounts().clearAccessToken(this.requireAccess().resolveAccountId(accountId)); }
   accessTokenStatus(accountId?: string): any { const id = this.requireAccess().resolveAccountId(accountId); const account = this.store.getAccount(id); return { accountId: id, label: account.label, source: this.requireAccounts().accessTokenSource(id) ?? 'none' }; }
@@ -597,6 +597,20 @@ export class TunnelKitService {
     if (result.removed) this.record(projectId, 'service', 'No cache off', `Cloudflare caches ${result.hostname} normally again.`);
     return result;
   }
+  /** WAF presets for the project's hostname: block scanners, allow only some countries, limit login attempts. */
+  wafStatus(projectId: string): any { return this.requireEdge().wafStatus(projectId); }
+  async setWaf(projectId: string, input: any): Promise<any> {
+    const result = await this.requireEdge().setWaf(projectId, input ?? {});
+    const on = [result.blockScanners && 'scanner blocking', result.countries.length && `countries ${result.countries.join(', ')}`, result.loginLimit && `login limit ${result.loginLimit.requests} per 10 s`].filter(Boolean);
+    this.record(projectId, 'service', 'WAF updated', on.length ? `${result.hostname}: ${on.join(', ')}.` : `No WAF presets for ${result.hostname}.`);
+    return result;
+  }
+  async disableWaf(projectId: string): Promise<any> {
+    const result = await this.requireEdge().disableWaf(projectId);
+    if (result.removed) this.record(projectId, 'service', 'WAF off', `No WAF presets for ${result.hostname}.`);
+    return result;
+  }
+  async repairWaf(projectId: string): Promise<any> { return this.requireEdge().repairWaf(projectId); }
   /** Requests, errors and bandwidth for the project's hostname, from Cloudflare's analytics. */
   projectTraffic(projectId: string, hours: unknown = 24): Promise<any> { return this.requireEdge().traffic(projectId, hours); }
   private requireEdge(): EdgeManager { if (!this.edge) throw new Error('Edge features are not available in this mode.'); return this.edge; }
@@ -645,7 +659,7 @@ export class TunnelKitService {
       accessToken: accountId => accounts?.accessToken(accountId),
       access: this.access ? { checkToken: (a, t) => this.access!.checkToken(a, t), remoteCheck: id => this.access!.remoteCheck(id), listClients: a => this.access!.listClients(a) } : undefined,
       alerts: this.alerts ? { checkToken: (a, t) => this.alerts!.checkToken(a, t), status: (a, o) => this.alerts!.status(a, o) } : undefined,
-      offline: this.edge ? { checkToken: (a, t) => this.edge!.checkToken(a, t), checkFeatures: (a, t) => this.edge!.checkFeatures(a, t), remoteCheck: id => this.edge!.remoteCheck(id), noCacheCheck: id => this.edge!.noCacheCheck(id) } : undefined,
+      offline: this.edge ? { checkToken: (a, t) => this.edge!.checkToken(a, t), checkFeatures: (a, t) => this.edge!.checkFeatures(a, t), remoteCheck: id => this.edge!.remoteCheck(id), noCacheCheck: id => this.edge!.noCacheCheck(id), wafCheck: id => this.edge!.wafCheck(id) } : undefined,
     }, { projectId });
     const checks = [...(projectId ? [] : base.checks), ...deep];
     return { ok: !checks.some(check => check.state === 'failed'), checks, deep: true };

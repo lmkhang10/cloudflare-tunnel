@@ -52,3 +52,4 @@ export * from './app/doctor.js';
 export * from './app/edge.js';
 export * from './providers/cloudflare-edge.js';
 export * from './core/offline-page.js';
+export * from './core/waf.js';

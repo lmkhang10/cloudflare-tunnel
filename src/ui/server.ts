@@ -82,6 +82,8 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (offlineView) return handle(res, async () => call('offlineStatus', id(offlineView[1])));
       const network = url.pathname.match(/^\/api\/projects\/([^/]+)\/network$/);
       if (network) return handle(res, () => call('listNetworkRoutes', id(network[1])));
+      const wafView = url.pathname.match(/^\/api\/projects\/([^/]+)\/waf$/);
+      if (wafView) return handle(res, async () => call('wafStatus', id(wafView[1])));
       const cacheView = url.pathname.match(/^\/api\/projects\/([^/]+)\/no-cache$/);
       if (cacheView) return handle(res, async () => call('noCacheStatus', id(cacheView[1])));
       const traffic = url.pathname.match(/^\/api\/projects\/([^/]+)\/traffic$/);
@@ -131,6 +133,9 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (access) return handle(res, () => access[2] ? call('unprotectProject', id(access[1])) : call('protectProject', id(access[1]), { emails: body.emails, clients: body.clients }));
       const offline = url.pathname.match(/^\/api\/projects\/([^/]+)\/offline(\/off)?$/);
       if (offline) return handle(res, () => offline[2] ? call('disableOfflinePage', id(offline[1])) : call('enableOfflinePage', id(offline[1]), { title: body.title, message: body.message }));
+      const waf = url.pathname.match(/^\/api\/projects\/([^/]+)\/waf(\/off|\/repair)?$/);
+      if (waf) return handle(res, () => waf[2] === '/off' ? call('disableWaf', id(waf[1])) : waf[2] === '/repair' ? call('repairWaf', id(waf[1]))
+        : call('setWaf', id(waf[1]), { blockScanners: body.blockScanners, countries: body.countries, loginLimit: body.loginLimit === null || body.loginLimit === false ? null : body.loginLimit }));
       const noCache = url.pathname.match(/^\/api\/projects\/([^/]+)\/no-cache(\/off)?$/);
       if (noCache) return handle(res, () => noCache[2] ? call('disableNoCache', id(noCache[1])) : call('enableNoCache', id(noCache[1]), { purge: body.purge !== false }));
       // Setting alerts up needs the Telegram bot token, so only turning them off is routed here.

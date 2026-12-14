@@ -22,6 +22,7 @@ Built and maintained by [Field Tech Vietnam](https://field.vn).
 - **Cloudflare Access** for custom domains: an email PIN login in front of the hostname, and service tokens for CI and other machines.
 - **SSH, RDP and other TCP services** over a custom domain, reached with `cftunnel connect`.
 - **Private networks over WARP**: route a home or office range (a NAS, a router, a database) through a tunnel.
+- **WAF presets** for custom domains: block vulnerability scanners, allow only some countries, and limit login attempts, within the Free plan's rule limits.
 - **Offline page, no-cache switch and traffic numbers** for custom domains: your own "back soon" page instead of a Cloudflare error while the tunnel is down, a switch that stops Cloudflare caching a hostname while you develop, and requests, errors and data per hostname from Cloudflare's analytics.
 - **Health alerts in Telegram** from Cloudflare itself, so they arrive even when this computer is asleep or off.
 - **Doctor with one-click repairs**: checks this computer and what was set up in Cloudflare, and the dashboard fixes most problems it finds with one button.
@@ -80,6 +81,7 @@ Tunnels and DNS only need the certificate from `cftunnel account login`. The fea
 | [Telegram alerts](#tunnel-health-alerts-in-telegram) | Notifications → Edit | |
 | [Offline page](#an-offline-page-when-the-tunnel-is-down) | Workers Scripts → Edit | Workers Routes → Edit, Zone → Read |
 | [No cache](#turn-off-cloudflares-cache-while-developing) | | Cache Rules → Edit, Zone → Read, Cache Purge → Purge (optional) |
+| [WAF protection](#block-scanners-countries-and-login-attempts) | | Zone WAF → Edit, Zone → Read |
 | [Traffic numbers](#traffic-numbers) | | Analytics → Read, Zone → Read |
 
 Under **Zone Resources**, include the zones of your custom domains (or all zones). Then save the token:
@@ -152,16 +154,17 @@ In the dashboard, **Run checks** and **Check Cloudflare** run the same checks, a
 | The Access app was deleted | Protect it again | |
 | The offline page route was deleted | Turn it on again | |
 | The no-cache rule was deleted or edited | Add the rule again / Repair the rule | |
+| A WAF rule was deleted or edited | Add the rules again / Repair the rules | Only when edited |
 
 Each button runs the same action as the matching command, then checks Cloudflare again. Problems that need a decision, such as a hostname Universal SSL does not cover, keep a written fix instead.
 
 | Per account | Per custom-domain project |
 | --- | --- |
 | Certificate still signs in | Tunnel still exists; stale connections or a connector with no connection |
-| API token works for each feature in use (Access, alerts, offline page, no cache, traffic) | DNS record is a proxied CNAME to this tunnel; hostnames Universal SSL does not cover |
+| API token works for each feature in use (Access, alerts, offline page, no cache, WAF, traffic) | DNS record is a proxied CNAME to this tunnel; hostnames Universal SSL does not cover |
 | Telegram alert still exists and its last delivery | Local app (HTTP or TCP) answers |
 | Service tokens in use that expired, expire within 30 days, or were deleted | Access app still exists and One-time PIN is on for email rules |
-| | Offline page route still exists and still runs the offline Worker; the no-cache rule still exists and still bypasses the cache |
+| | Offline page route still exists and still runs the offline Worker; the no-cache rule still exists and still bypasses the cache; the WAF rules still exist and match |
 | | Network routes and WARP Split Tunnels |
 
 ## Reach a whole private network with WARP
@@ -211,6 +214,28 @@ cftunnel cache off myapp         # cache the hostname normally again
 ```
 
 The token needs the zone permissions **Cache Rules → Edit** and **Zone → Read**; **Cache Purge → Purge** is optional and only used to clear old files. The rule is added after the zone's existing Cache Rules, which are never changed or replaced. It is named `cftunnel: no cache for <hostname>`, follows the hostname when you change it, and is removed with the project. Free zones allow 10 Cache Rules in total. Browsers keep their own copies, so a hard reload may still be needed. The dashboard's **Edit** drawer has the same switch.
+
+## Block scanners, countries and login attempts
+
+Three presets put Cloudflare's WAF in front of a custom domain, so unwanted requests never reach your computer:
+
+- **Block scanners**: requests for `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`, `/.env`, `/.git`, `/phpmyadmin` and similar paths get a 403. These only come from bots looking for holes; a Laravel, Node or static site never serves them. `/.well-known` stays open.
+- **Allow only some countries**: everyone else gets a 403. Verified bots such as search engines still pass, so the site stays in search results.
+- **Limit login attempts**: more than N requests (10 by default) within 10 seconds from one IP to the paths you list (`/login` and `/admin/login` by default) blocks that IP for 10 seconds.
+
+```bash
+cftunnel waf set myapp --scanners on --login-limit on
+cftunnel waf set myapp --countries VN,SG              # --countries off allows every country again
+cftunnel waf set myapp --login-paths /login,/api/login --login-requests 5
+cftunnel waf status myapp
+cftunnel waf off myapp
+```
+
+The dashboard's **Edit** drawer has the same settings under **Protection**. The token needs the zone permissions **Zone WAF → Edit** and **Zone → Read**.
+
+**How it fits the Free plan.** A Free zone has 5 custom rules and 1 rate limiting rule in all, and its rules cannot use regular expressions. So cftunnel uses at most one rule of each kind per zone, `cftunnel: protection` and `cftunnel: login limit`, and rebuilds them from every project's settings when one changes. Your own WAF rules are never changed, moved or deleted. On the Free plan a rate limiting rule can match the path but not the hostname, so the login limit covers its paths on every hostname in the zone; cftunnel tells you which other hostnames that includes. When a zone already has 5 custom rules, Cloudflare refuses the new one and cftunnel keeps your settings unchanged.
+
+`cftunnel doctor --deep` checks that both rules still exist and match; **Check Cloudflare** in the dashboard offers to put them back, and `cftunnel waf repair myapp` does the same.
 
 ## Traffic numbers
 
@@ -277,6 +302,7 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel network list\|add\|remove [PROJECT] [CIDR]` | Send a private network through a custom-domain tunnel for WARP clients |
 | `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
 | `cftunnel offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
+| `cftunnel waf set\|status\|off\|repair [PROJECT]` | Block scanners, allow only some countries, and limit login attempts with Cloudflare's WAF |
 | `cftunnel cache on\|off\|status [PROJECT]` | Stop Cloudflare caching a custom domain while you develop |
 | `cftunnel stats [PROJECT] [--hours N] [--json]` | Requests, errors, failing paths, countries, response time and bots for a custom domain over the last 1 to 24 hours |
 | `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |

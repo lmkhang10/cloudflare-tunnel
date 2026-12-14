@@ -2,6 +2,10 @@ const API = 'https://api.cloudflare.com/client/v4';
 
 export interface WorkerRoute { id: string; pattern: string; script?: string; }
 export interface TrafficGroup { count: number; status?: number; hour?: string; }
+export type WafPhase = 'http_request_firewall_custom' | 'http_ratelimit';
+export interface ZoneRule { id: string; description: string; expression: string; action: string; enabled: boolean; ratelimit?: { characteristics: string[]; period: number; requestsPerPeriod: number; mitigationTimeout: number }; }
+export interface ZoneRuleset { id: string; rules: ZoneRule[]; }
+export interface ZoneRuleInput { description: string; expression: string; action: string; enabled: boolean; ratelimit?: { characteristics: string[]; period: number; requests_per_period: number; mitigation_timeout: number }; }
 export interface TrafficTotals { requests: number; visits: number; bytes: number; }
 /** Breakdowns the Free plan's analytics allow: paths that failed, countries, cache results, verified bots and app response time. */
 export interface TrafficDetails {
@@ -104,6 +108,42 @@ export class CloudflareEdgeClient {
     catch (error) { if (!(error instanceof EdgeApiError && error.status === 404)) throw this.cacheError(error); }
   }
 
+  /** The zone's entry point ruleset for a WAF phase (custom rules or rate limiting), or undefined when it has none yet. */
+  async phaseRuleset(zoneId: string, phase: WafPhase): Promise<ZoneRuleset | undefined> {
+    try { return zoneRuleset(await this.rest('GET', `/zones/${encodeURIComponent(zoneId)}/rulesets/phases/${phase}/entrypoint`)); }
+    catch (error) { if (error instanceof EdgeApiError && error.status === 404) return undefined; throw this.wafError(error); }
+  }
+
+  /** Appends one rule to a WAF phase, creating the entry point when the zone has none. Other rules stay as they are. */
+  async addPhaseRule(zoneId: string, phase: WafPhase, rule: ZoneRuleInput, existing?: ZoneRuleset): Promise<{ rulesetId: string; ruleId: string }> {
+    try {
+      const result = zoneRuleset(existing
+        ? await this.rest('POST', `/zones/${encodeURIComponent(zoneId)}/rulesets/${encodeURIComponent(existing.id)}/rules`, rule)
+        : await this.rest('POST', `/zones/${encodeURIComponent(zoneId)}/rulesets`, { name: 'default', kind: 'zone', phase, rules: [rule] }));
+      const added = [...result.rules].reverse().find(item => item.description === rule.description);
+      if (!added) throw new EdgeApiError('Cloudflare did not return the new rule.', 200);
+      return { rulesetId: result.id, ruleId: added.id };
+    } catch (error) { throw this.wafError(error); }
+  }
+
+  /** Replaces one rule in place, keeping its position. */
+  async updatePhaseRule(zoneId: string, rulesetId: string, ruleId: string, rule: ZoneRuleInput): Promise<void> {
+    try { await this.rest('PATCH', `/zones/${encodeURIComponent(zoneId)}/rulesets/${encodeURIComponent(rulesetId)}/rules/${encodeURIComponent(ruleId)}`, rule); }
+    catch (error) { throw this.wafError(error); }
+  }
+
+  async deletePhaseRule(zoneId: string, rulesetId: string, ruleId: string): Promise<void> {
+    try { await this.rest('DELETE', `/zones/${encodeURIComponent(zoneId)}/rulesets/${encodeURIComponent(rulesetId)}/rules/${encodeURIComponent(ruleId)}`); }
+    catch (error) { if (!(error instanceof EdgeApiError && error.status === 404)) throw this.wafError(error); }
+  }
+
+  private wafError(error: unknown): unknown {
+    if (!(error instanceof EdgeApiError)) return error;
+    if (error.forbidden) return new EdgeApiError('The API token cannot manage WAF rules. Edit the token and add the zone permissions Zone WAF → Edit and Zone → Read.', error.status, error.codes);
+    if (/exceed|maximum|quota|too many rules|limit of/i.test(error.message)) return new EdgeApiError(`Cloudflare refused another rule: ${error.message}. Free zones allow 5 custom rules and 1 rate limiting rule in all; delete or merge one in Security → WAF.`, error.status, error.codes);
+    return error;
+  }
+
   /** Drops everything Cloudflare cached for these hostnames. Needs the Cache Purge permission. */
   async purgeHosts(zoneId: string, hosts: string[]): Promise<void> {
     try { await this.rest('POST', `/zones/${encodeURIComponent(zoneId)}/purge_cache`, { hosts }); }
@@ -196,6 +236,18 @@ export class CloudflareEdgeClient {
     const forbidden = response.status === 403 || codes.includes(10000);
     throw new EdgeApiError(forbidden ? `The API token cannot do this (${detail}). The offline page needs Workers Scripts → Edit (account), plus Workers Routes → Edit and Zone → Read on the zone.` : detail, response.status, codes);
   }
+}
+
+function zoneRuleset(result: unknown): ZoneRuleset {
+  const value = result as any;
+  if (!value?.id) throw new EdgeApiError('Cloudflare did not return the WAF ruleset.', 200);
+  return {
+    id: String(value.id),
+    rules: (Array.isArray(value.rules) ? value.rules : []).map((rule: any) => ({
+      id: String(rule.id), description: String(rule.description ?? ''), expression: String(rule.expression ?? ''), action: String(rule.action ?? ''), enabled: rule.enabled !== false,
+      ratelimit: rule.ratelimit ? { characteristics: Array.isArray(rule.ratelimit.characteristics) ? rule.ratelimit.characteristics.map(String) : [], period: Number(rule.ratelimit.period), requestsPerPeriod: Number(rule.ratelimit.requests_per_period), mitigationTimeout: Number(rule.ratelimit.mitigation_timeout) } : undefined,
+    })),
+  };
 }
 
 function cacheRuleset(result: unknown): CacheRuleset {

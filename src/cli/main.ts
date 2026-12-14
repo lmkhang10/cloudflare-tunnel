@@ -54,7 +54,7 @@ Everyday:
   cftunnel account list|discover|import <file|--all>|login|verify|rename|remove|default
                               Manage Cloudflare accounts (one certificate per account)
   cftunnel account token set|status|clear [ACCOUNT]
-                              Save the API token that Access, alerts, offline pages, no cache and traffic numbers need
+                              Save the API token that Access, alerts, offline pages, no cache, WAF and traffic numbers need
                               (read from the terminal, kept in a 0600 file).
                               CLOUDFLARE_API_TOKEN, when set, takes precedence.
   cftunnel settings [get [KEY] | set KEY VALUE]
@@ -85,6 +85,10 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel offline on [PROJECT] [--title TEXT] [--message TEXT] | off | status
                               Custom domains: show your own "back soon" page instead of a Cloudflare error whenever the
                               tunnel or the app is down, even with this computer asleep. Runs as a Cloudflare Worker.
+  cftunnel waf status|off|repair [PROJECT]
+  cftunnel waf set [PROJECT] [--scanners on|off] [--countries VN,SG|off] [--login-limit on|off] [--login-paths /login,...] [--login-requests 10]
+                              Custom domains: block vulnerability scanners, allow only some countries, and limit login attempts
+                              (one shared custom rule and one rate limiting rule per zone; your other WAF rules are never changed)
   cftunnel cache on [PROJECT] [--no-purge] | off | status
                               Custom domains: stop Cloudflare caching the hostname while you develop (adds one Cache Rule
                               and purges what was cached), so CSS and JS changes show up at once
@@ -137,7 +141,7 @@ function originFlags(current: Record<string, unknown> = {}): Record<string, unkn
   return touched ? next : undefined;
 }
 function allowedEmailsFlag(): string | undefined { return args.includes('--allow-email') ? value('--allow-email') ?? '' : args.includes('--allow-emails') ? value('--allow-emails') ?? '' : undefined; }
-const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet', '--title', '--message', '--hours']);
+const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet', '--title', '--message', '--hours', '--scanners', '--countries', '--login-limit', '--login-paths', '--login-requests']);
 /** The project named by --project or the first positional argument, else the project saved for this folder. */
 async function projectRef(service: any, options: { required?: boolean } = {}): Promise<string | undefined> {
   let reference = value('--project');
@@ -400,7 +404,7 @@ async function accountToken(service: any, action: string, accountId?: string) {
   if (action === 'status') return printTokenFeatures(flag('--offline') ? service.accessTokenStatus(accountId) : await service.checkAccountToken(accountId));
   if (action === 'clear') { const removed = service.clearAccessToken(accountId ?? ''); return console.log(removed ? 'Removed the saved Access API token.' : 'No Access API token was saved for this account.'); }
   if (action !== 'set') throw new Error('Usage: cftunnel account token set|status|clear [ACCOUNT]');
-  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\n  Offline page: Workers Scripts → Edit (account), Workers Routes → Edit and Zone → Read (zone)\n  Traffic numbers: Zone → Read and Analytics → Read (zone)\n  No cache: Cache Rules → Edit and Zone → Read, optionally Cache Purge → Purge (zone)\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
+  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\n  Offline page: Workers Scripts → Edit (account), Workers Routes → Edit and Zone → Read (zone)\n  Traffic numbers: Zone → Read and Analytics → Read (zone)\n  No cache: Cache Rules → Edit and Zone → Read, optionally Cache Purge → Purge (zone)\n  WAF: Zone WAF → Edit and Zone → Read (zone)\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
   const token = await readSecret('API token: ');
   if (!token) throw new Error('No token was entered.');
   const saved = await service.saveAccountToken(accountId ?? '', token);
@@ -414,8 +418,8 @@ function printTokenFeatures(result: any) {
   if (flag('--json') || !('access' in result)) return print(result);
   if (result.source) console.log(`API token for ${result.label}: ${result.source === 'env' ? 'from CLOUDFLARE_API_TOKEN' : 'saved on this computer'}`);
   const line = (name: string, value: string) => console.log(`  ${value === 'ready' ? '✓' : '✗'} ${name}${value === 'ready' ? '' : `: ${value}`}`);
-  line('Access', result.access); line('Alerts', result.alerts); line('Offline page (Workers)', result.workers); line('No cache (Cache Rules)', result.cache); line('Traffic numbers (Analytics)', result.analytics);
-  console.log('  Checked by reading only. Turning a feature on is the first time edit permissions are used: the offline page needs\n  Workers Scripts → Edit and Workers Routes → Edit, no cache needs Cache Rules → Edit.');
+  line('Access', result.access); line('Alerts', result.alerts); line('Offline page (Workers)', result.workers); line('No cache (Cache Rules)', result.cache); if (result.waf !== undefined) line('WAF (custom and rate limiting rules)', result.waf); line('Traffic numbers (Analytics)', result.analytics);
+  console.log('  Checked by reading only. Turning a feature on is the first time edit permissions are used: the offline page needs\n  Workers Scripts → Edit and Workers Routes → Edit, no cache needs Cache Rules → Edit, WAF needs Zone WAF → Edit.');
 }
 
 async function readSecret(prompt: string): Promise<string> {
@@ -592,6 +596,41 @@ async function cacheCommand(sub = 'status') {
     for (const warning of result.warnings ?? []) console.error(`Note: ${warning}`);
     if (flag('--json')) return print(result);
     console.log(`Cloudflare no longer caches ${result.hostname}.`);
+  } finally { service.close(); }
+}
+
+/** `cftunnel waf status|set|off|repair [PROJECT]`: WAF presets for a custom domain. */
+async function wafCommand(sub = 'status') {
+  if (!['status', 'set', 'off', 'repair'].includes(sub)) throw new Error(`Unknown waf command "${sub}". Use status, set, off, or repair.`);
+  const service = localService();
+  try {
+    const [reference] = positionals(2);
+    const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
+    const describe = (status: any) => {
+      if (!status.enabled) return status.available ? `No WAF presets for ${status.hostname}. Example: \`cftunnel waf set --scanners on --login-limit on\`.` : status.reason;
+      const lines = [`WAF for ${status.hostname}:`,
+        `  Block scanners   ${status.blockScanners ? 'on (/wp-admin, /.env, /.git, /phpmyadmin and similar)' : 'off'}`,
+        `  Countries        ${status.countries.length ? `only ${status.countries.join(', ')} (verified bots such as search engines still pass)` : 'all'}`,
+        `  Login limit      ${status.loginLimit ? `${status.loginLimit.requests} requests per 10 s per IP to ${status.loginLimit.paths.join(', ')}, then blocked for 10 s` : 'off'}`];
+      if (status.loginLimit && status.loginLimitAlsoCovers.length) lines.push(`  The login limit also covers ${status.loginLimitAlsoCovers.join(', ')}: Free rate limits cannot match one hostname.`);
+      return lines.join('\n');
+    };
+    if (sub === 'status') { const status = service.wafStatus(projectId); return flag('--json') ? print(status) : console.log(describe(status)); }
+    if (sub === 'off') { const result = await service.disableWaf(projectId); return console.log(result.removed ? `Removed the WAF presets for ${result.hostname}.` : 'This project has no WAF presets.'); }
+    if (sub === 'repair') { const result = await service.repairWaf(projectId); return console.log(`Rebuilt the cftunnel WAF rules for the zone of ${result.hostname}.`); }
+    const toggle = (name: string) => { const raw = value(name); if (raw === undefined) return undefined; if (['on', 'true', 'yes'].includes(raw)) return true; if (['off', 'false', 'no'].includes(raw)) return false; throw new Error(`${name} takes on or off.`); };
+    const input: any = {};
+    const scanners = toggle('--scanners'); if (scanners !== undefined) input.blockScanners = scanners;
+    const countries = value('--countries'); if (countries !== undefined) input.countries = ['off', 'all', 'none', ''].includes(countries.toLowerCase()) ? [] : countries;
+    const login = toggle('--login-limit');
+    if (login === false) input.loginLimit = null;
+    else if (login || value('--login-paths') !== undefined || value('--login-requests') !== undefined) input.loginLimit = { paths: value('--login-paths'), requests: value('--login-requests') };
+    if (!Object.keys(input).length) throw new Error('Nothing to change. Use --scanners on|off, --countries VN,SG|off, or --login-limit on|off (with --login-paths and --login-requests).');
+    const result = await service.setWaf(projectId, input);
+    // The status printed below already names the other hostnames the login limit covers.
+    for (const warning of (result.warnings ?? []).filter((warning: string) => !warning.startsWith('The login limit also applies'))) console.error(`Note: ${warning}`);
+    if (flag('--json')) return print(result);
+    console.log(describe(result));
   } finally { service.close(); }
 }
 
@@ -796,6 +835,7 @@ async function main() {
   if (command === 'offline') return offlineCommand(args[1]);
   if (command === 'stats') return statsCommand();
   if (command === 'cache') return cacheCommand(args[1]);
+  if (command === 'waf') return wafCommand(args[1]);
   if (command === 'connect') return connectHostCommand();
   if (command === 'network') return networkCommand(args[1]);
   if (command === 'update') return update();

@@ -127,4 +127,9 @@ export const migrations: Migration[] = [{
   sql: `
     ALTER TABLE tunnels ADD COLUMN cache_json TEXT;
   `,
+}, {
+  version: 8,
+  sql: `
+    ALTER TABLE tunnels ADD COLUMN waf_json TEXT;
+  `,
 }];

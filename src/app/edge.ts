@@ -1,4 +1,7 @@
-import type { StateStore, SavedTunnel, TunnelNoCache, TunnelOffline } from '../persistence/store.js';
+import type { StateStore, SavedTunnel, TunnelNoCache, TunnelOffline, TunnelWaf } from '../persistence/store.js';
+import { DEFAULT_LOGIN_PATHS, LOGIN_LIMIT_DESCRIPTION, LOGIN_LIMIT_PERIOD, PROTECTION_DESCRIPTION, loginLimitRule, normalizeCountries, normalizeLoginPaths, normalizeLoginRequests, protectionExpression } from '../core/waf.js';
+import type { ZoneRule, ZoneRuleInput } from '../providers/cloudflare-edge.js';
+export type WafRuleState = 'ok' | 'missing' | 'changed' | 'not-used';
 import type { AccountService } from './accounts.js';
 import { CloudflareEdgeClient } from '../providers/cloudflare-edge.js';
 import { isTcpOrigin } from '../core/tcp-origin.js';
@@ -9,9 +12,18 @@ export interface OfflineStatus {
   title?: string; message?: string; script?: string; createdAt?: string;
 }
 
+export interface WafStatus {
+  available: boolean; reason?: string; hostname?: string; enabled: boolean;
+  blockScanners: boolean; countries: string[]; loginLimit?: { paths: string[]; requests: number };
+  /** Other hostnames in the same zone that the login limit also covers, because Free rate limits cannot match a hostname. */
+  loginLimitAlsoCovers: string[];
+  updatedAt?: string;
+}
+export interface WafInput { blockScanners?: unknown; countries?: unknown; loginLimit?: { paths?: unknown; requests?: unknown } | null | false; }
+
 export interface NoCacheStatus { available: boolean; reason?: string; hostname?: string; enabled: boolean; createdAt?: string; }
 
-type Feature = 'offline' | 'analytics' | 'cache';
+type Feature = 'offline' | 'analytics' | 'cache' | 'waf';
 type ClientFactory = (token: string, accountTag: string) => CloudflareEdgeClient;
 
 export const OFFLINE_QUOTA_NOTE = 'Every request to this hostname now runs through a Cloudflare Worker. The Workers Free plan allows 100,000 requests a day per account; past that, visitors see Cloudflare error 1027 until midnight UTC. For a busy site, set the route to "Fail open" in Cloudflare (Workers Routes), or turn the offline page off.';
@@ -42,22 +54,23 @@ export class EdgeManager {
    * Analytics (stats). Zone features are tried on the zone of one of the account's custom domains.
    * Each value is undefined when the feature works, else the reason.
    */
-  async checkFeatures(accountId: string, token: string): Promise<{ workers?: string; cache?: string; analytics?: string }> {
+  async checkFeatures(accountId: string, token: string): Promise<{ workers?: string; cache?: string; analytics?: string; waf?: string }> {
     const account = this.store.getAccount(accountId);
     if (!account.accountTag) throw new Error(`${account.label} has no Cloudflare account id in its certificate. Sign in to it again first.`);
     const client = this.clientFor(token.trim(), account.accountTag);
     const workers = await client.verify().then(() => undefined, message);
     const hostname = this.store.listTunnels().find(tunnel => tunnel.accountId === accountId && tunnel.kind === 'named' && tunnel.hostname)?.hostname;
-    if (!hostname) { const none = 'Not checked: the account has no custom-domain project yet.'; return { workers, cache: none, analytics: none }; }
+    if (!hostname) { const none = 'Not checked: the account has no custom-domain project yet.'; return { workers, cache: none, analytics: none, waf: none }; }
     let zoneId: string | undefined;
-    try { zoneId = await client.zoneIdFor(hostname); } catch (error) { const reason = message(error); return { workers, cache: reason, analytics: reason }; }
-    if (!zoneId) { const reason = `No zone for ${hostname} is visible to this token. Add Zone → Read on it.`; return { workers, cache: reason, analytics: reason }; }
+    try { zoneId = await client.zoneIdFor(hostname); } catch (error) { const reason = message(error); return { workers, cache: reason, analytics: reason, waf: reason }; }
+    if (!zoneId) { const reason = `No zone for ${hostname} is visible to this token. Add Zone → Read on it.`; return { workers, cache: reason, analytics: reason, waf: reason }; }
     const now = this.now();
-    const [cache, analytics] = await Promise.all([
+    const [cache, analytics, waf] = await Promise.all([
       client.cacheRuleset(zoneId).then(() => undefined, message),
       client.traffic(zoneId, hostname, new Date(now.getTime() - 3_600_000), now).then(() => undefined, message),
+      client.phaseRuleset(zoneId, 'http_request_firewall_custom').then(() => undefined, message),
     ]);
-    return { workers, cache, analytics };
+    return { workers, cache, analytics, waf };
   }
 
   offlineStatus(projectId: string): OfflineStatus {
@@ -209,7 +222,122 @@ export class EdgeManager {
         else await this.enableNoCache(projectId);
       } catch (error) { warnings.push(`The no-cache rule did not move to ${tunnel.hostname}: ${message(error)} Run \`cftunnel cache off\` and \`cftunnel cache on\` again.`); }
     }
+    if (tunnel?.waf && tunnel.waf.hostname !== tunnel.hostname) {
+      try {
+        const reason = this.unavailable(tunnel, 'waf');
+        if (reason) { await this.disableWaf(projectId); warnings.push(`The WAF rules for ${tunnel.waf.hostname} were removed: ${reason}`); }
+        else await this.setWaf(projectId, { blockScanners: tunnel.waf.blockScanners, countries: tunnel.waf.countries ?? [], loginLimit: tunnel.waf.loginLimit ?? null });
+      } catch (error) { warnings.push(`The WAF rules did not move to ${tunnel.hostname}: ${message(error)} Run \`cftunnel waf status\` and set them again.`); }
+    }
     return warnings.length ? warnings.join(' ') : undefined;
+  }
+
+  wafStatus(projectId: string): WafStatus {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    const reason = this.unavailable(tunnel, 'waf');
+    const waf = tunnel?.waf;
+    const covers = tunnel?.hostname
+      ? this.store.listTunnels().filter(other => other.id !== tunnel.id && other.kind === 'named' && other.hostname && other.accountId === tunnel.accountId && zoneSuffix(other.hostname) === zoneSuffix(tunnel.hostname!)).map(other => other.hostname!)
+      : [];
+    return {
+      available: !reason, reason, hostname: tunnel?.hostname, enabled: Boolean(waf),
+      blockScanners: Boolean(waf?.blockScanners), countries: waf?.countries ?? [], loginLimit: waf?.loginLimit,
+      loginLimitAlsoCovers: covers.sort(), updatedAt: waf?.updatedAt,
+    };
+  }
+
+  /**
+   * Changes a project's WAF presets, then rebuilds the zone's shared rules. Fields left out keep their value;
+   * `countries: []` or `loginLimit: null` turns that preset off. On failure the saved settings are put back.
+   */
+  async setWaf(projectId: string, input: WafInput): Promise<WafStatus & { warnings: string[] }> {
+    const tunnel = this.requireHttpTunnel(projectId, 'waf');
+    const { client } = this.context(tunnel.accountId, 'waf');
+    const current = tunnel.waf;
+    const blockScanners = input.blockScanners === undefined ? Boolean(current?.blockScanners) : input.blockScanners === true || input.blockScanners === 'true' || input.blockScanners === 'on';
+    const countries = input.countries === undefined ? current?.countries ?? [] : normalizeCountries(input.countries);
+    const loginLimit = input.loginLimit === undefined ? current?.loginLimit
+      : input.loginLimit ? { paths: normalizeLoginPaths(input.loginLimit.paths ?? current?.loginLimit?.paths ?? DEFAULT_LOGIN_PATHS), requests: normalizeLoginRequests(input.loginLimit.requests ?? current?.loginLimit?.requests) } : undefined;
+    const zoneId = await this.zoneFor(client, tunnel);
+    const next: TunnelWaf | undefined = blockScanners || countries.length || loginLimit
+      ? { zoneId, hostname: tunnel.hostname!, blockScanners, countries: countries.length ? countries : undefined, loginLimit, updatedAt: this.now().toISOString() } : undefined;
+    const previous = tunnel.waf;
+    this.store.setTunnelWaf(tunnel.id, next);
+    try {
+      // A hostname that moved to another zone leaves its old zone's rules behind; rebuild that zone too.
+      if (previous && previous.zoneId !== zoneId) await this.syncZone(client, previous.zoneId);
+      await this.syncZone(client, zoneId);
+    } catch (error) {
+      this.store.setTunnelWaf(tunnel.id, previous);
+      throw error;
+    }
+    const status = this.wafStatus(projectId);
+    const warnings: string[] = [];
+    if (loginLimit && status.loginLimitAlsoCovers.length) warnings.push(`The login limit also applies to ${loginLimit.paths.join(', ')} on ${status.loginLimitAlsoCovers.join(', ')}: Cloudflare's Free rate limiting rule cannot match one hostname.`);
+    return { ...status, warnings };
+  }
+
+  async disableWaf(projectId: string): Promise<WafStatus & { removed: boolean }> {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (!tunnel?.waf) return { ...this.wafStatus(projectId), removed: false };
+    const { client } = this.context(tunnel.accountId, 'waf');
+    const previous = tunnel.waf;
+    this.store.setTunnelWaf(tunnel.id, undefined);
+    try { await this.syncZone(client, previous.zoneId); }
+    catch (error) { this.store.setTunnelWaf(tunnel.id, previous); throw error; }
+    return { ...this.wafStatus(projectId), removed: true };
+  }
+
+  /** Whether the zone's shared rules still match what the saved settings ask for. Read only. */
+  async wafCheck(projectId: string): Promise<{ protection: WafRuleState; loginLimit: WafRuleState }> {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (!tunnel?.waf) throw new Error('This project has no WAF settings.');
+    const { client } = this.context(tunnel.accountId, 'waf');
+    const wanted = this.zoneRules(tunnel.waf.zoneId);
+    const [custom, rate] = await Promise.all([client.phaseRuleset(tunnel.waf.zoneId, 'http_request_firewall_custom'), client.phaseRuleset(tunnel.waf.zoneId, 'http_ratelimit')]);
+    const state = (want: ZoneRuleInput | undefined, rules: ZoneRule[] | undefined, usedHere: boolean): WafRuleState => {
+      if (!usedHere || !want) return 'not-used';
+      const rule = rules?.find(item => item.description === want.description);
+      if (!rule) return 'missing';
+      const same = rule.enabled && rule.action === want.action && rule.expression === want.expression && (!want.ratelimit || rule.ratelimit?.requestsPerPeriod === want.ratelimit.requests_per_period);
+      return same ? 'ok' : 'changed';
+    };
+    const usesProtection = tunnel.waf.blockScanners || Boolean(tunnel.waf.countries?.length);
+    return { protection: state(wanted.protection, custom?.rules, usesProtection), loginLimit: state(wanted.loginLimit, rate?.rules, Boolean(tunnel.waf.loginLimit)) };
+  }
+
+  /** Rebuilds the zone's rules from the saved settings without changing them. Doctor's repair button calls this. */
+  async repairWaf(projectId: string): Promise<WafStatus & { warnings: string[] }> {
+    const tunnel = this.store.getTunnelForProject(projectId);
+    if (!tunnel?.waf) throw new Error('This project has no WAF settings.');
+    const { client } = this.context(tunnel.accountId, 'waf');
+    await this.syncZone(client, tunnel.waf.zoneId);
+    return { ...this.wafStatus(projectId), warnings: [] };
+  }
+
+  /** The two shared rules a zone should have, from every project's saved settings in that zone. */
+  private zoneRules(zoneId: string): { protection?: ZoneRuleInput; loginLimit?: ZoneRuleInput } {
+    const entries = this.store.listTunnels().filter(tunnel => tunnel.waf?.zoneId === zoneId && tunnel.waf.hostname === tunnel.hostname).map(tunnel => tunnel.waf!);
+    const expression = protectionExpression(entries.map(waf => ({ hostname: waf.hostname, blockScanners: waf.blockScanners, countries: waf.countries })));
+    const limit = loginLimitRule(entries.filter(waf => waf.loginLimit).map(waf => ({ hostname: waf.hostname, ...waf.loginLimit! })));
+    return {
+      protection: expression ? { description: PROTECTION_DESCRIPTION, expression, action: 'block', enabled: true } : undefined,
+      loginLimit: limit ? { description: LOGIN_LIMIT_DESCRIPTION, expression: limit.expression, action: 'block', enabled: true, ratelimit: { characteristics: ['cf.colo.id', 'ip.src'], period: LOGIN_LIMIT_PERIOD, requests_per_period: limit.requests, mitigation_timeout: LOGIN_LIMIT_PERIOD } } : undefined,
+    };
+  }
+
+  /** Makes the zone's two cftunnel rules match the saved settings: add, update in place, or delete. Other rules are never touched. */
+  private async syncZone(client: CloudflareEdgeClient, zoneId: string): Promise<void> {
+    const wanted = this.zoneRules(zoneId);
+    const phases = [['http_request_firewall_custom', wanted.protection, PROTECTION_DESCRIPTION], ['http_ratelimit', wanted.loginLimit, LOGIN_LIMIT_DESCRIPTION]] as const;
+    for (const [phase, want, description] of phases) {
+      const ruleset = await client.phaseRuleset(zoneId, phase);
+      const ours = ruleset?.rules.filter(rule => rule.description === description) ?? [];
+      if (want && ours[0]) await client.updatePhaseRule(zoneId, ruleset!.id, ours[0].id, want);
+      else if (want) await client.addPhaseRule(zoneId, phase, want, ruleset);
+      // Duplicates from an interrupted earlier run, and rules no project needs any more, are removed.
+      for (const extra of want ? ours.slice(1) : ours) await client.deletePhaseRule(zoneId, ruleset!.id, extra.id);
+    }
   }
 
   /** Called when a project is deleted. Returns a warning when something could not be removed from Cloudflare. */
@@ -223,6 +351,10 @@ export class EdgeManager {
     if (tunnel?.noCache) {
       try { await this.disableNoCache(projectId); }
       catch (error) { warnings.push(`The no-cache rule for ${tunnel.noCache.hostname} was kept: ${message(error)} Delete "${noCacheDescription(tunnel.noCache.hostname)}" in Caching → Cache Rules.`); }
+    }
+    if (tunnel?.waf) {
+      try { await this.disableWaf(projectId); }
+      catch (error) { warnings.push(`The WAF rules still cover ${tunnel.waf.hostname}: ${message(error)} Edit "${PROTECTION_DESCRIPTION}" and "${LOGIN_LIMIT_DESCRIPTION}" in Security → WAF.`); }
     }
     return warnings.length ? warnings.join(' ') : undefined;
   }
@@ -252,14 +384,14 @@ export class EdgeManager {
 
   /** The zone that holds the hostname, reusing one already found for it. */
   private async zoneFor(client: CloudflareEdgeClient, tunnel: SavedTunnel): Promise<string> {
-    const known = [tunnel.offline, tunnel.noCache].find(item => item?.hostname === tunnel.hostname)?.zoneId;
+    const known = [tunnel.offline, tunnel.noCache, tunnel.waf].find(item => item?.hostname === tunnel.hostname)?.zoneId;
     const zoneId = known ?? await client.zoneIdFor(tunnel.hostname!);
     if (!zoneId) throw new Error(`No zone for ${tunnel.hostname} was found in this Cloudflare account. Check that the token has Zone → Read on it.`);
     return zoneId;
   }
 
-  private unavailable(tunnel: SavedTunnel | undefined, feature: 'offline' | 'cache' = 'offline'): string | undefined {
-    const name = feature === 'cache' ? 'No cache' : 'The offline page';
+  private unavailable(tunnel: SavedTunnel | undefined, feature: 'offline' | 'cache' | 'waf' = 'offline'): string | undefined {
+    const name = feature === 'cache' ? 'No cache' : feature === 'waf' ? 'WAF protection' : 'The offline page';
     if (tunnel?.kind !== 'named' || !tunnel.hostname) return `${name} works for custom-domain projects. Quick Tunnels are not in your Cloudflare zone.`;
     if (isTcpOrigin(tunnel.localUrl)) return `${name} is for websites. SSH, RDP and TCP hostnames are not served over HTTP.`;
     if (!tunnel.accountId) return 'This project is not linked to a saved Cloudflare account.';
@@ -268,7 +400,7 @@ export class EdgeManager {
     return undefined;
   }
 
-  private requireHttpTunnel(projectId: string, feature: 'offline' | 'cache' = 'offline'): SavedTunnel {
+  private requireHttpTunnel(projectId: string, feature: 'offline' | 'cache' | 'waf' = 'offline'): SavedTunnel {
     const tunnel = this.store.getTunnelForProject(projectId);
     const reason = this.unavailable(tunnel, feature);
     if (reason) throw new Error(reason);
@@ -280,7 +412,9 @@ export class EdgeManager {
     const account = this.store.getAccount(accountId);
     if (!account.accountTag) throw new Error(`${account.label} has no Cloudflare account id in its certificate. Sign in to it again first.`);
     const token = this.accounts.accessToken(account.id);
-    if (!token) throw new Error(feature === 'cache'
+    if (!token) throw new Error(feature === 'waf'
+      ? `WAF protection needs an API token for ${account.label} with Zone WAF → Edit and Zone → Read. Run \`cftunnel account token set ${account.id}\`.`
+      : feature === 'cache'
       ? `No cache needs an API token for ${account.label} with Cache Rules → Edit and Zone → Read (Cache Purge → Purge also clears what is cached). Run \`cftunnel account token set ${account.id}\`.`
       : feature === 'analytics'
       ? `Traffic numbers need an API token for ${account.label} with Zone → Read and Analytics → Read. Run \`cftunnel account token set ${account.id}\`.`
@@ -302,6 +436,9 @@ export function coversHost(pattern: string, hostname: string): boolean {
 }
 
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+
+/** The registrable part of a hostname, used only to guess which hostnames share a zone. */
+function zoneSuffix(hostname: string): string { return hostname.toLowerCase().split('.').slice(-2).join('.'); }
 
 export function hostExpression(hostname: string): string { return `(http.host eq ${JSON.stringify(hostname.toLowerCase())})`; }
 export function noCacheDescription(hostname: string): string { return `cftunnel: no cache for ${hostname.toLowerCase()}`; }
