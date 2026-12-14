@@ -8,6 +8,7 @@ import { createServer } from '../ui/server.js';
 import { launchBrowser } from '../providers/browser.js';
 import { createTunnelKitService } from '../app/service.js';
 import { appPathsFor, resolveDataDir } from '../app/paths.js';
+import { compareVersions } from '../app/updates.js';
 import { chooseLauncher, runWizard } from './wizard.js';
 import { connectDaemon, remoteService, spawnDaemon, type DaemonClient } from '../daemon/client.js';
 import { pidAlive } from '../daemon/lock.js';
@@ -170,7 +171,7 @@ async function projectRef(service: any, options: { required?: boolean } = {}): P
   return undefined;
 }
 /** The running background service when there is one, so status and URLs are live; otherwise the saved state. */
-async function readService(): Promise<any> { const running = await connectDaemon(dataDir); return running ? remoteService(running) : localService(); }
+async function readService(): Promise<any> { const running = await connectCurrentDaemon(); return running ? remoteService(running) : localService(); }
 
 function pad(text: string, width: number): string { return text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width); }
 async function listCommand() {
@@ -222,7 +223,7 @@ async function logsCommand() {
 }
 
 async function editCommand() {
-  const running = await connectDaemon(dataDir); const service = running ? remoteService(running) : localService();
+  const running = await connectCurrentDaemon(); const service = running ? remoteService(running) : localService();
   try {
     const id = (await projectRef(service, { required: true }))!;
     const current = await service.getProject(id);
@@ -241,7 +242,7 @@ async function editCommand() {
 }
 
 async function deleteCommand() {
-  const running = await connectDaemon(dataDir); const service = running ? remoteService(running) : localService();
+  const running = await connectCurrentDaemon(); const service = running ? remoteService(running) : localService();
   try {
     const id = (await projectRef(service, { required: true }))!;
     const project = await service.getProject(id); const named = project.tunnel?.kind === 'named' && project.tunnel?.uuid;
@@ -256,7 +257,7 @@ async function deleteCommand() {
 }
 
 async function toolCommand(name: 'diag' | 'cleanup') {
-  const running = await connectDaemon(dataDir);
+  const running = await connectCurrentDaemon();
   if (!running) throw new Error('The background service is not running, so no connector is running. Start the project first.');
   const service = remoteService(running);
   try {
@@ -270,8 +271,27 @@ const localService = () => createTunnelKitService({ dataDir, version: packageVer
 
 /** Connects to the background service, starting it (through launchd when registered) if needed. */
 /** `tray: false` when this command opens the tray itself, so the service does not open a second one. */
+/**
+ * The running background service, replaced first when it is older than this CLI: updating from the
+ * terminal swaps the files but leaves the old service running the old code until it restarts.
+ */
+async function connectCurrentDaemon(): Promise<DaemonClient | undefined> {
+  const client = await connectDaemon(dataDir);
+  const SEMVER = /^\d+\.\d+\.\d+(?:-[\w.]+)?$/;
+  if (!client || !SEMVER.test(client.info.version ?? '') || !SEMVER.test(packageVersion) || compareVersions(packageVersion, client.info.version) <= 0) return client;
+  console.error(`Restarting the background service on v${packageVersion} (it was running v${client.info.version}); running tunnels start again.`);
+  try {
+    await client.post('/api/daemon/shutdown', { resume: true });
+    for (let attempt = 0; attempt < 100 && pidAlive(client.info.pid); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
+  } catch { return client; }
+  // Never start a second service beside one that did not stop.
+  if (pidAlive(client.info.pid)) return connectDaemon(dataDir);
+  dataDir = resolveDataDir(); paths = appPathsFor(dataDir);
+  return ensureDaemon();
+}
+
 async function ensureDaemon(options: { tray?: boolean } = {}): Promise<DaemonClient> {
-  const running = await connectDaemon(dataDir); if (running) return running;
+  const running = await connectCurrentDaemon(); if (running) return running;
   if (!flag('--json')) console.log('Starting the Cloudflare Tool Kit background service...');
   const port = resolveUiPort();
   const autostart = createAutostartBackend();
@@ -637,7 +657,7 @@ async function replicaCommand() {
 /** `cftk connectors [PROJECT] [--json]`: connectors Cloudflare sees for a tunnel. */
 async function connectorsCommand() {
   // The background service knows which connector runs here; an older one without this API falls back to a local read.
-  const running = await connectDaemon(dataDir);
+  const running = await connectCurrentDaemon();
   let service = running ? remoteService(running) : localService();
   try {
     const projectId = await service.resolveProjectId(positionals(1)[0] ?? value('--project') ?? process.cwd());
@@ -778,7 +798,7 @@ async function doctorCommand() {
   const [reference] = positionals(1);
   // Ask the background service when it runs: only it knows which connectors are running, and doctor's
   // "stopped here but Cloudflare lists connections" check would otherwise flag live tunnels as stale.
-  const running = await connectDaemon(dataDir);
+  const running = await connectCurrentDaemon();
   const service = running ? remoteService(running) : localService();
   try {
     const projectId = reference ? await service.resolveProjectId(reference) : undefined;
@@ -918,7 +938,7 @@ async function update() {
 /** `cftk` with no arguments: pick the native app, the browser dashboard, or the terminal wizard. */
 async function launch() {
   if (!stdin.isTTY) interactiveRequired();
-  const running = await connectDaemon(dataDir);
+  const running = await connectCurrentDaemon();
   const status = running ? `Background service: running at ${running.info.url}` : 'Background service: not running (it starts automatically)';
   const choice = await chooseLauncher(status);
   if (choice === 'app') return tray();
@@ -928,7 +948,7 @@ async function launch() {
 }
 
 async function dnsCommand(action?: string) {
-  const running = await connectDaemon(dataDir);
+  const running = await connectCurrentDaemon();
   const service = running ? remoteService(running) : localService();
   try {
     if (action === 'check') { const projectId = value('--project'); if (!projectId) throw new Error('Choose a project with --project ID.'); return print(await service.checkProjectDns(projectId)); }
@@ -1004,7 +1024,7 @@ async function main() {
     }
   }
   if (['start', 'stop', 'restart', 'status', 'retry'].includes(command)) {
-    const running = await connectDaemon(dataDir);
+    const running = await connectCurrentDaemon();
     const service = running ? remoteService(running) : ['status', 'stop'].includes(command) ? localService() : await background();
     let projectId: string | undefined;
     try { projectId = await projectRef(service); } catch (error) { service.close(); throw error; }
