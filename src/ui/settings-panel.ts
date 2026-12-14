@@ -164,7 +164,7 @@ async function renderSettings() {
       if (tab === 'cloudflared') html = await connectorSettings(data);
       if (tab === 'updates') html = await updateSettingsPanel(data);
       if (tab === 'notifications') html = desktopAvailable(data)
-        ? settingsGroup('Desktop notifications', settingsFields(data, ['notifyOnDisconnect', 'notifyOnQuickUrl'])
+        ? settingsGroup('Desktop notifications', settingsFields(data, ['notifyOnDisconnect', 'notifyOnQuickUrl', 'notifyOnTrafficProblems', 'trafficAlertErrorRate'])
           +'<p class="hint">The tray app must be running and allowed to show system notifications.</p>')
         : installDesktopHint;
     }

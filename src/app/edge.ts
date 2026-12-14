@@ -405,6 +405,17 @@ export class EdgeManager {
     return { checkedAt: now.toISOString(), accounts };
   }
 
+  /** Worker requests today for each account that has an offline page, with a warning near the free limit. */
+  async workersWarnings(): Promise<Array<{ accountId: string; label: string; warning?: string }>> {
+    const accountIds = [...new Set(this.store.listTunnels().filter(tunnel => tunnel.offline && tunnel.accountId).map(tunnel => tunnel.accountId!))];
+    const now = this.now(); const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    return Promise.all(accountIds.map(async accountId => {
+      const { account, client } = this.context(accountId, 'offline');
+      const usage = await client.workersUsage(dayStart);
+      return { accountId, label: account.label, warning: workersWarning(usage.requests) };
+    }));
+  }
+
   /** Called when a project is deleted. Returns a warning when something could not be removed from Cloudflare. */
   async removeForProject(projectId: string): Promise<string | undefined> {
     const tunnel = this.store.getTunnelForProject(projectId);

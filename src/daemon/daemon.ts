@@ -10,6 +10,7 @@ import { findDaemon, removeDaemonInfo, writeDaemonInfo } from './lock.js';
 import { spawnDetached } from './client.js';
 import { createFileLogger, type Logger } from './logger.js';
 import { ConnectorHealthMonitor, ConnectorWatchdog } from './watchdog.js';
+import { TRAFFIC_CHECK_MS, TrafficMonitor } from './traffic-monitor.js';
 import { readReady } from '../providers/connector-metrics.js';
 import { launchTray, runtimeStatus } from '../desktop/runtime.js';
 import { appBundleBinary } from '../desktop/bundle.js';
@@ -69,6 +70,7 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
   let watchdog: ConnectorWatchdog | undefined;
   let updateTimer: NodeJS.Timeout | undefined;
   let healthTimer: NodeJS.Timeout | undefined;
+  let trafficTimer: NodeJS.Timeout | undefined;
   let resolveExit!: (code: number) => void;
   const exited = new Promise<number>(resolve => { resolveExit = resolve; });
 
@@ -79,7 +81,7 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
   const shutdown: Shutdown = (code = 0, reason = 'shutdown requested', afterStopped) => {
     shuttingDown ??= (async () => {
       log('info', `Stopping background service: ${reason}.`);
-      watchdog?.dispose(); clearInterval(updateTimer); clearInterval(healthTimer);
+      watchdog?.dispose(); clearInterval(updateTimer); clearInterval(healthTimer); clearInterval(trafficTimer);
       await service.stopAll().catch(error => log('error', `Stopping connectors failed: ${error.message}`));
       // Dashboards hold Server-Sent Events connections open; close them so the server can stop.
       await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
@@ -129,6 +131,16 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
   });
   healthTimer = setInterval(() => { if (!shuttingDown && !service.busy) void health.check().catch(error => log('warn', `Health check failed: ${error.message}`)); }, HEALTH_CHECK_MS);
   healthTimer.unref();
+
+  const traffic = new TrafficMonitor({
+    projects: () => service.trafficWatchProjects(),
+    traffic: id => service.projectTraffic(id, 1),
+    workers: () => service.workersWarnings(),
+    settings: () => service.getSettings(), feed: service.feed,
+    log: (level, message) => log(level, message),
+  });
+  trafficTimer = setInterval(() => { if (!shuttingDown) void traffic.check().catch(error => log('warn', `Traffic check failed: ${error.message}`)); }, TRAFFIC_CHECK_MS);
+  trafficTimer.unref();
 
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => void shutdown(0, signal));
 

@@ -1,4 +1,4 @@
-export type ActivityType = 'connector-failed' | 'connector-restarted' | 'connector-gave-up' | 'connector-unhealthy' | 'quick-url' | 'update-available' | 'update-installed' | 'update-failed' | 'project-started' | 'project-start-failed' | 'project-stopped' | 'service';
+export type ActivityType = 'connector-failed' | 'connector-restarted' | 'connector-gave-up' | 'connector-unhealthy' | 'quick-url' | 'update-available' | 'update-installed' | 'update-failed' | 'project-started' | 'project-start-failed' | 'project-stopped' | 'service' | 'traffic-alert';
 
 export interface ActivityEvent { id: number; type: ActivityType; title: string; message: string; projectId?: string; notify: boolean; at: string; }
 

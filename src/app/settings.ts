@@ -21,6 +21,8 @@ export const settingDefinitions = [
   { key: 'noAutoupdate', group: 'cloudflared', type: 'boolean', default: true, label: 'Prevent cloudflared from updating itself', hint: 'Keeps cloudflared from restarting outside the toolkit.' },
   { key: 'logLevel', group: 'cloudflared', type: 'enum', default: 'info', values: ['debug', 'info', 'warn', 'error', 'fatal'], label: 'Custom-domain log level' },
   { key: 'notifyOnDisconnect', group: 'notifications', type: 'boolean', default: true, label: 'Notify when a connector stops unexpectedly' },
+  { key: 'notifyOnTrafficProblems', group: 'notifications', type: 'boolean', default: true, label: 'Notify when a custom domain\'s errors rise', hint: 'Every 30 minutes, reads the last hour of Cloudflare\'s numbers for running custom domains whose account has an API token with Analytics → Read. Also warns when Worker requests near the daily free limit.' },
+  { key: 'trafficAlertErrorRate', group: 'notifications', type: 'integer', default: 10, min: 1, max: 100, label: 'Failed requests that trigger a notification (%)', hint: 'Share of requests in the last hour that ended in a 5xx error, counted only from 20 errors up.' },
   { key: 'notifyOnQuickUrl', group: 'notifications', type: 'boolean', default: true, label: 'Notify when a Quick Tunnel receives a new URL' },
   { key: 'checkForUpdates', group: 'updates', type: 'boolean', default: true, label: 'Check for updates automatically', hint: 'Reads the public npm registry and GitHub releases. Nothing about this machine is sent.' },
   { key: 'autoInstallUpdates', group: 'updates', type: 'boolean', default: false, label: 'Install cftunnel updates automatically', hint: 'Only for global npm installs. Running tunnels restart briefly.' },

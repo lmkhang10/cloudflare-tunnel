@@ -54,3 +54,4 @@ export * from './providers/cloudflare-edge.js';
 export * from './core/offline-page.js';
 export * from './core/waf.js';
 export * from './core/quota.js';
+export * from './daemon/traffic-monitor.js';

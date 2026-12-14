@@ -597,6 +597,19 @@ export class TunnelKitService {
     if (result.removed) this.record(projectId, 'service', 'No cache off', `Cloudflare caches ${result.hostname} normally again.`);
     return result;
   }
+  /** Running custom domains the traffic monitor can read: an HTTP hostname and an account with an API token. */
+  trafficWatchProjects(): Array<{ projectId: string; name: string }> {
+    return this.runningProjectIds().flatMap(projectId => {
+      const tunnel = this.store.getTunnelForProject(projectId);
+      if (tunnel?.kind !== 'named' || !tunnel.hostname || !tunnel.accountId || isTcpOrigin(tunnel.localUrl) || !this.accounts?.hasAccessToken(tunnel.accountId)) return [];
+      return [{ projectId, name: this.store.getProject(projectId).displayName }];
+    });
+  }
+  /** Worker request warnings for accounts with an offline page, which is what uses Workers. */
+  async workersWarnings(): Promise<Array<{ accountId: string; label: string; warning?: string }>> {
+    if (!this.edge || !this.store.listTunnels().some((tunnel: any) => tunnel.offline)) return [];
+    return this.edge.workersWarnings();
+  }
   /** What cftunnel's edge features use of each Cloudflare limit, per account and zone. Read only. */
   async quota(): Promise<any> { return this.requireEdge().quota(); }
   /** WAF presets for the project's hostname: block scanners, allow only some countries, limit login attempts. */

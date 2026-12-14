@@ -237,6 +237,16 @@ The dashboard's **Edit** drawer has the same settings under **Protection**. The 
 
 `cftunnel doctor --deep` checks that both rules still exist and match; **Check Cloudflare** in the dashboard offers to put them back, and `cftunnel waf repair myapp` does the same.
 
+### Notifications when errors rise
+
+While the background service runs, it reads the last hour of Cloudflare's numbers for each running custom domain every 30 minutes (the account needs an API token with **Analytics → Read**) and sends a desktop notification when:
+
+- more than 10% of requests failed with a 5xx error, counted from 20 errors up (change the share under **Settings → Notifications**);
+- one path causes most of the errors, such as an old service worker file;
+- Worker requests are near the daily free limit, for accounts that use the offline page.
+
+Each problem is notified once while it lasts; when it clears, a quiet "back to normal" entry goes to the activity history. Turn it off with **Notify when a custom domain's errors rise**.
+
 ## Cloudflare limits
 
 The Free plan has limits these features share with whatever you set up yourself in Cloudflare. `cftunnel quota` shows, per account and zone, how much is used, and which project uses which feature:
