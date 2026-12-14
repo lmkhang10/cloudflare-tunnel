@@ -4,6 +4,7 @@
 // package name differs, and the README starts with how to switch to cloudflare-tool-kit.
 //   node scripts/publish-legacy.mjs            pack and publish
 //   node scripts/publish-legacy.mjs --dry-run  pack and show what would be published
+//   node scripts/publish-legacy.mjs --otp=123456  pass a one-time password instead of the browser sign-in
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,7 +37,9 @@ try {
   ].join('\n');
   writeFileSync(path.join(dir, 'README.md'), `${notice}\n${readme}`);
   console.log(`Publishing ${LEGACY}@${manifest.version}${dryRun ? ' (dry run)' : ''}`);
-  process.stdout.write(run('npm', ['publish', dir, '--access', 'public', ...(dryRun ? ['--dry-run'] : [])]));
+  // npm asks for a one-time password or a browser sign-in here, so it gets this terminal, not a pipe.
+  const otp = process.argv.find(arg => arg.startsWith('--otp='));
+  execFileSync('npm', ['publish', dir, '--access', 'public', ...(dryRun ? ['--dry-run'] : []), ...(otp ? [otp] : [])], { cwd: work, stdio: 'inherit' });
 } finally {
   if (path.basename(work).startsWith('cftk-legacy-')) rmSync(work, { recursive: true, force: true });
 }

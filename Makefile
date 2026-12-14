@@ -100,7 +100,7 @@ publish: publish-check ## Publish version hiện tại lên npm (cả tên cũ c
 # Đặt LEGACY=0 khi đã ngừng hỗ trợ tên cũ.
 LEGACY ?= 1
 publish-legacy: ## Publish lại version hiện tại dưới tên cũ cloudflare-tunnel-kit
-	@if [ "$(LEGACY)" = "1" ]; then node scripts/publish-legacy.mjs; else echo "Bỏ qua tên cũ (LEGACY=0)."; fi
+	@if [ "$(LEGACY)" = "1" ]; then node scripts/publish-legacy.mjs $(if $(OTP),--otp=$(OTP)); else echo "Bỏ qua tên cũ (LEGACY=0)."; fi
 
 release: ## Bump version (BUMP=patch|minor|major), publish, push commit + tag
 	@test -z "$$(git status --porcelain)" || (echo "Working tree chưa sạch, commit trước khi release." && exit 1)
