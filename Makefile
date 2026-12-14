@@ -9,7 +9,7 @@ HOSTNAME ?=
 PROJECT ?=
 BUMP ?= patch
 
-.PHONY: help setup global build test init doctor ui tray daemon daemon-stop autostart quick create start stop status npm-login publish-check publish release
+.PHONY: publish-legacy help setup global build test init doctor ui tray daemon daemon-stop autostart quick create start stop status npm-login publish-check publish release
 
 help: ## Xem các lệnh
 	@printf "Cloudflare Tool Kit\n\n"
@@ -91,13 +91,21 @@ publish-check: test ## Test + xem trước package sẽ publish
 	@$(NPM) whoami >/dev/null || (echo "Chưa đăng nhập npm. Chạy: make npm-login" && exit 1)
 	$(NPM) pack --dry-run
 
-publish: publish-check ## Publish version hiện tại lên npm
+publish: publish-check ## Publish version hiện tại lên npm (cả tên cũ cloudflare-tunnel-kit)
 	@test -z "$$(git status --porcelain)" || (echo "Working tree chưa sạch, commit trước khi publish." && exit 1)
 	$(NPM) publish --access public
+	$(MAKE) publish-legacy
+
+# Bản cài từ trước khi đổi tên cập nhật theo tên cũ, nên mỗi bản phát hành cũng publish dưới tên đó.
+# Đặt LEGACY=0 khi đã ngừng hỗ trợ tên cũ.
+LEGACY ?= 1
+publish-legacy: ## Publish lại version hiện tại dưới tên cũ cloudflare-tunnel-kit
+	@if [ "$(LEGACY)" = "1" ]; then node scripts/publish-legacy.mjs; else echo "Bỏ qua tên cũ (LEGACY=0)."; fi
 
 release: ## Bump version (BUMP=patch|minor|major), publish, push commit + tag
 	@test -z "$$(git status --porcelain)" || (echo "Working tree chưa sạch, commit trước khi release." && exit 1)
 	$(MAKE) publish-check
 	$(NPM) version $(BUMP) -m "chore: bump version to %s"
 	$(NPM) publish --access public
+	$(MAKE) publish-legacy
 	git push --follow-tags

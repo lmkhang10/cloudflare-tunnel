@@ -56,3 +56,4 @@ export * from './core/waf.js';
 export * from './core/quota.js';
 export * from './daemon/traffic-monitor.js';
 export * from './core/replica.js';
+export * from './app/package-info.js';

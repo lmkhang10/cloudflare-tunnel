@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { replicaFiles } from '../core/replica.js';
+import { installedPackage, packageNameCheck } from './package-info.js';
 import qrcode from 'qrcode-generator';
 import type Database from 'better-sqlite3';
 import { appPathsFor, resolveAppPaths } from './paths.js';
@@ -49,6 +50,8 @@ export class TunnelKitService {
   private readonly plans = new Map<string, PreparedPlan>();
   private readonly store: any; private readonly supervisor: any; private readonly quickWorkflow: any; private readonly namedWorkflow: any; private readonly cloudflare: any;
   readonly accounts?: AccountService; readonly access?: AccessManager; readonly alerts?: AlertsManager; readonly edge?: EdgeManager; readonly autostart?: AutostartBackend; readonly updates?: UpdateService; readonly feed: ActivityFeed = new ActivityFeed();
+  /** The npm name this install updates under (the old name for installs from before the rename). */
+  readonly packageName: string;
   private readonly runtime?: RuntimeInfo; private readonly cloudflaredExecutable?: string;
   private activeWorkflows = 0;
   private readonly starting = new Set<string>();
@@ -59,7 +62,8 @@ export class TunnelKitService {
   /** Where each project's connector log is kept on disk, if anywhere. */
   readonly logFileFor?: (projectId: string) => string;
   private readonly diagnosticsDir?: string;
-  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; access?: AccessManager; alerts?: AlertsManager; edge?: EdgeManager; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult>; zoneFor?: (accountId?: string) => Promise<string | undefined>; dnsRecord?: (accountId: string | undefined, hostname: string, tunnelId: string) => Promise<DnsRecordCheck>; originProbe?: (url: string) => Promise<any>; logFileFor?: (projectId: string) => string; diagnosticsDir?: string }) {
+  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; access?: AccessManager; alerts?: AlertsManager; edge?: EdgeManager; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult>; zoneFor?: (accountId?: string) => Promise<string | undefined>; dnsRecord?: (accountId: string | undefined, hostname: string, tunnelId: string) => Promise<DnsRecordCheck>; originProbe?: (url: string) => Promise<any>; logFileFor?: (projectId: string) => string; diagnosticsDir?: string; packageName?: string }) {
+    this.packageName = options.packageName ?? installedPackage().name;
     Object.assign(this, options); this.database = options.database;
   }
   private readonly database?: Database.Database;
@@ -745,7 +749,8 @@ export class TunnelKitService {
 
   private async localDoctor(): Promise<{ ok: boolean; checks: DoctorCheck[] }> {
     const version = await this.cloudflare.version();
-    const checks: DoctorCheck[] = [{ name: 'Node.js', state: 'passed', detail: process.version }, { name: 'cloudflared', state: version.ok ? (routesNeedNewerCloudflared(version.value.version) ? 'warning' : 'passed') : 'failed', detail: version.ok ? (routesNeedNewerCloudflared(version.value.version) ? `${version.value.version}. Adding or removing network routes needs 2026.10 or later, because Cloudflare retired the route endpoints older versions use.` : version.value.version) : version.error.summary, ...(version.ok && routesNeedNewerCloudflared(version.value.version) ? { fix: 'brew upgrade cloudflared' } : {}) }];
+    const renamed = packageNameCheck(this.packageName);
+    const checks: DoctorCheck[] = [...(renamed ? [renamed] : []), { name: 'Node.js', state: 'passed', detail: process.version }, { name: 'cloudflared', state: version.ok ? (routesNeedNewerCloudflared(version.value.version) ? 'warning' : 'passed') : 'failed', detail: version.ok ? (routesNeedNewerCloudflared(version.value.version) ? `${version.value.version}. Adding or removing network routes needs 2026.10 or later, because Cloudflare retired the route endpoints older versions use.` : version.value.version) : version.error.summary, ...(version.ok && routesNeedNewerCloudflared(version.value.version) ? { fix: 'brew upgrade cloudflared' } : {}) }];
     if (this.accounts) { const count = this.store.listAccounts().length; checks.push({ name: 'Cloudflare accounts', state: count ? 'passed' : 'warning', detail: count ? `${count} connected` : 'None connected yet. Custom domains need one; Quick Tunnels do not.' }); }
     if (version.ok) {
       const current = version.value.version; const minimum = CLOUDFLARED_FEATURES.allowedMail;
@@ -808,11 +813,11 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
   });
   const runtime = options.runtime ? { ...options.runtime, logsDir: paths.logsDir, desktopRuntimeDir: paths.runtimeDir } : undefined;
   const updates = runtime && options.version ? new UpdateService({
-    packageName: options.packageName ?? 'cloudflare-tool-kit', currentVersion: options.version, nodePath: runtime.nodePath, cliPath: runtime.cliPath,
+    packageName: options.packageName ?? installedPackage().name, currentVersion: options.version, nodePath: runtime.nodePath, cliPath: runtime.cliPath,
     cloudflared: async () => { const found = findExecutable(executable()); const result = await adapter().version(); return { version: result.ok ? result.value.version : undefined, path: found }; },
   }) : undefined;
   const feed = new ActivityFeed(200, event => store.addEvent({ projectId: event.projectId, severity: /failed|gave-up|unhealthy/.test(event.type) ? 'warning' : 'info', type: event.type, title: event.title, message: event.message }));
-  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, access, alerts, edge, feed, logFileFor, diagnosticsDir: path.join(paths.logsDir, 'diagnostics'), autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache(), dnsRecord: (accountId, hostname, tunnelId) => new CloudflareDnsClient({ certPath: certFor(accountId) }).checkTunnelRecord(hostname, tunnelId), zoneFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }).zoneName() });
+  service = new TunnelKitService({ packageName: options.packageName, store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, access, alerts, edge, feed, logFileFor, diagnosticsDir: path.join(paths.logsDir, 'diagnostics'), autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache(), dnsRecord: (accountId, hostname, tunnelId) => new CloudflareDnsClient({ certPath: certFor(accountId) }).checkTunnelRecord(hostname, tunnelId), zoneFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }).zoneName() });
   return service;
 }
 

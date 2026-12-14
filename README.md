@@ -43,6 +43,7 @@ cftk daemon restart
 - `CLOUDFLARE_TUNNEL_KIT_DATA_DIR` and `CLOUDFLARE_TUNNEL_KIT_UI_PORT` still work; the new names are `CLOUDFLARE_TOOL_KIT_*`.
 - Launch at login is pointed at the new install the next time the service starts. `cftk tray` builds `Cloudflare Tool Kit.app` and removes the old app; keep the new one in the Dock.
 - Rules, Workers and routes the kit created in Cloudflare keep their `cftunnel:` names, so it still recognizes them.
+- If you stay on `cloudflare-tunnel-kit` for now, nothing breaks: each release is also published under that name, so the update check keeps working, and `cftk doctor` (and the dashboard's checks) show how to switch. The old name will stop getting releases later.
 
 ## Requirements
 
