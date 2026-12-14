@@ -54,7 +54,7 @@ Everyday:
   cftunnel account list|discover|import <file|--all>|login|verify|rename|remove|default
                               Manage Cloudflare accounts (one certificate per account)
   cftunnel account token set|status|clear [ACCOUNT]
-                              Save the API token that Access, alerts, offline pages and traffic numbers need
+                              Save the API token that Access, alerts, offline pages, no cache and traffic numbers need
                               (read from the terminal, kept in a 0600 file).
                               CLOUDFLARE_API_TOKEN, when set, takes precedence.
   cftunnel settings [get [KEY] | set KEY VALUE]
@@ -92,7 +92,7 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
                               Requests, visits, errors and data for a custom domain, from Cloudflare's analytics
   cftunnel doctor [PROJECT] [--deep] [--json]
                               Check this computer; --deep (or a PROJECT) also asks Cloudflare about accounts, API token,
-                              tunnels, DNS records, Access apps, alerts, service tokens, offline pages and network routes. Read only.
+                              tunnels, DNS records, Access apps, alerts, service tokens, offline pages, no-cache rules and network routes. Read only.
   cftunnel network list|add|remove [PROJECT] [CIDR] [--vnet NAME] [--allow-public]
                               Send a private network (such as 192.168.1.0/24) through a custom-domain tunnel, so devices
                               signed in to WARP for this Zero Trust organization can reach it. remove takes a CIDR or route id.
@@ -623,9 +623,12 @@ function sparkline(values: number[]): string {
 /** `cftunnel doctor [PROJECT] [--deep] [--json]`: local checks, plus Cloudflare checks with --deep or a project. */
 async function doctorCommand() {
   const [reference] = positionals(1);
-  const service = localService();
+  // Ask the background service when it runs: only it knows which connectors are running, and doctor's
+  // "stopped here but Cloudflare lists connections" check would otherwise flag live tunnels as stale.
+  const running = await connectDaemon(dataDir);
+  const service = running ? remoteService(running) : localService();
   try {
-    const projectId = reference ? service.resolveProjectId(reference) : undefined;
+    const projectId = reference ? await service.resolveProjectId(reference) : undefined;
     const deep = flag('--deep') || Boolean(projectId);
     if (deep && !flag('--json')) console.error('Asking Cloudflare… (read only)');
     const report = await service.doctor({ deep, projectId });
@@ -638,7 +641,7 @@ async function doctorCommand() {
       console.log(`  ${mark[check.state] ?? '?'} ${check.name}: ${check.detail}`);
       if (check.fix && check.state !== 'passed') console.log(`      → ${check.fix}`);
     }
-    const counts = ['failed', 'warning'].map(state => [state, report.checks.filter(check => check.state === state).length] as const).filter(([, count]) => count);
+    const counts = ['failed', 'warning'].map(state => [state, report.checks.filter((check: any) => check.state === state).length] as const).filter(([, count]) => count);
     console.log(`\n${counts.length ? counts.map(([state, count]) => `${count} ${state === 'failed' ? 'failed' : `warning${count === 1 ? '' : 's'}`}`).join(', ') : 'All checks passed'}.${deep ? '' : ' Run `cftunnel doctor --deep` to check Cloudflare too.'}`);
   } finally { service.close(); }
 }
