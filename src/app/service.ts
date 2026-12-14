@@ -37,7 +37,8 @@ export class TunnelKitService {
   private readonly starting = new Set<string>();
   private readonly localDns = new Map<string, { result?: LocalDnsResult }>();
   private readonly dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; private readonly dnsFlush?: () => Promise<DnsFlushResult>;
-  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult> }) {
+  private readonly zoneFor?: (accountId?: string) => Promise<string | undefined>; private readonly zones = new Map<string, string>();
+  constructor(options: { store: any; supervisor: any; quickWorkflow: any; namedWorkflow: any; cloudflare: any; database?: Database.Database; accounts?: AccountService; autostart?: AutostartBackend; updates?: UpdateService; feed?: ActivityFeed; runtime?: RuntimeInfo; cloudflaredExecutable?: string; dnsCheck?: (hostname: string) => Promise<LocalDnsResult>; dnsFlush?: () => Promise<DnsFlushResult>; zoneFor?: (accountId?: string) => Promise<string | undefined> }) {
     Object.assign(this, options); this.database = options.database;
   }
   private readonly database?: Database.Database;
@@ -315,6 +316,13 @@ export class TunnelKitService {
   verifyAccount(id: string): Promise<any> { return this.requireAccounts().verify(id); }
   renameAccount(id: string, label: unknown): any { if (typeof label !== 'string') throw new Error('A label is required.'); return this.requireAccounts().rename(id, label); }
   removeAccount(id: string): void { this.requireAccounts().remove(id); if (this.getSettings().defaultAccountId === id) this.store.saveSettings({ defaultAccountId: '' }); }
+  /** The domain of an account's certificate, so the setup form only asks for a subdomain. Empty when it cannot be read. */
+  async accountZone(accountId?: string): Promise<{ zone?: string }> {
+    const key = accountId || '';
+    if (key) this.store.getAccount(key);
+    if (!this.zones.has(key)) { const zone = await this.zoneFor?.(key || undefined); if (zone) this.zones.set(key, zone); }
+    return { zone: this.zones.get(key) };
+  }
   setDefaultAccount(id: string): any { this.store.getAccount(id); this.store.saveSettings({ defaultAccountId: id }); return this.listAccounts(); }
   private requireAccounts(): AccountService { if (!this.accounts) throw new Error('Account management is not available.'); return this.accounts; }
 
@@ -357,18 +365,19 @@ export function createTunnelKitService(options: { dataDir?: string; cloudflaredE
   const adapter = (originCert?: string) => new CloudflaredAdapter({ executable: executable(), originCert });
   const accounts = new AccountService({ store, accountsDir: paths.accountsDir, cloudflaredHome: path.join(os.homedir(), '.cloudflared'), adapterFor: adapter });
   const cloudflare = { version: () => adapter().version() };
+  const certFor = (accountId?: string) => accounts.certPathFor(accountId) ?? process.env.TUNNEL_ORIGIN_CERT ?? path.join(os.homedir(), '.cloudflared', 'cert.pem');
   const quickWorkflow = new QuickTunnelWorkflow({ store, supervisor, executable, runArgs: () => service?.connectorArgs('quick') ?? [] });
   const namedWorkflow = new NamedTunnelWorkflow({
     store, supervisor, projectsDir: paths.projectsDir, executable, runArgs: () => service?.connectorArgs('named') ?? [],
     cloudflareFor: accountId => adapter(accounts.certPathFor(accountId)),
     credentialsFileFor: (accountId, tunnelName) => accounts.credentialsFileFor(accountId, tunnelName),
-    dnsFor: accountId => new CloudflareDnsClient({ certPath: accounts.certPathFor(accountId) ?? process.env.TUNNEL_ORIGIN_CERT ?? path.join(os.homedir(), '.cloudflared', 'cert.pem') }),
+    dnsFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }),
   });
   const runtime = options.runtime ? { ...options.runtime, logsDir: paths.logsDir, desktopRuntimeDir: paths.runtimeDir } : undefined;
   const updates = runtime && options.version ? new UpdateService({
     packageName: options.packageName ?? 'cloudflare-tunnel-kit', currentVersion: options.version, nodePath: runtime.nodePath, cliPath: runtime.cliPath,
     cloudflared: async () => { const found = findExecutable(executable()); const result = await adapter().version(); return { version: result.ok ? result.value.version : undefined, path: found }; },
   }) : undefined;
-  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache() });
+  service = new TunnelKitService({ store, supervisor, quickWorkflow, namedWorkflow, cloudflare, database, accounts, autostart: createAutostartBackend(), updates, runtime, cloudflaredExecutable: options.cloudflaredExecutable, dnsCheck: hostname => checkLocalDns(hostname), dnsFlush: () => flushDnsCache(), zoneFor: accountId => new CloudflareDnsClient({ certPath: certFor(accountId) }).zoneName() });
   return service;
 }

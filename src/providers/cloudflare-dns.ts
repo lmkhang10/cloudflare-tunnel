@@ -36,6 +36,17 @@ export class CloudflareDnsClient implements DnsCleanupPort {
     return lastError ? { state: 'failed', detail: `Could not check the DNS record for ${hostname}: ${lastError}` } : { state: 'not-found', detail: `No DNS record for ${hostname} was found.` };
   }
 
+  /** The domain the certificate was issued for: `cloudflared tunnel login` binds each certificate to one zone. */
+  async zoneName(): Promise<string | undefined> {
+    const cert = this.certPath ? readOriginCertApiToken(this.certPath) : {};
+    if (!cert.apiToken || !cert.zoneId) return undefined;
+    try {
+      const zone = await this.request(cert.apiToken, 'GET', `/zones/${cert.zoneId}`);
+      const name = zone.ok ? String((zone.result as any)?.name ?? '').toLowerCase() : '';
+      return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(name) ? name : undefined;
+    } catch { return undefined; }
+  }
+
   /** The certificate's own zone first, then any zone whose name is a suffix of the hostname. */
   private async zoneCandidates(token: string, hostname: string, certZone?: string): Promise<string[]> {
     const zones = certZone ? [certZone] : [];

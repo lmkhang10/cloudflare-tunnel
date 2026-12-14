@@ -174,3 +174,21 @@ test('DNS cleanup deletes only a CNAME that points at the tunnel', async () => {
   assert.equal((await new CloudflareDnsClient({ certPath: path.join(root, 'missing.pem'), fetch }).deleteTunnelRecord('dev.example.com', UUID)).state, 'skipped');
   await rm(root, { recursive: true, force: true });
 });
+
+test('reads the domain a certificate is bound to, so the setup form only asks for a subdomain', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'cf-zone-'));
+  const token = Buffer.from(JSON.stringify({ zoneID: 'a'.repeat(32), accountID: 'b'.repeat(32), apiToken: 'secret' })).toString('base64');
+  const certPath = path.join(root, 'cert.pem'); await writeFile(certPath, `-----BEGIN ARGO TUNNEL TOKEN-----\n${token}\n-----END ARGO TUNNEL TOKEN-----\n`);
+  const requests = []; let ok = true;
+  const fetch = async (url, init) => {
+    requests.push(url.replace('https://api.cloudflare.com/client/v4', ''));
+    assert.equal(init.headers.Authorization, 'Bearer secret');
+    return new Response(JSON.stringify(ok ? { success: true, result: { name: 'Example.COM' } } : { success: false, errors: [{ message: 'denied' }] }), { status: ok ? 200 : 403 });
+  };
+  assert.equal(await new CloudflareDnsClient({ certPath, fetch }).zoneName(), 'example.com');
+  assert.deepEqual(requests, [`/zones/${'a'.repeat(32)}`]);
+  ok = false;
+  assert.equal(await new CloudflareDnsClient({ certPath, fetch }).zoneName(), undefined);
+  assert.equal(await new CloudflareDnsClient({ certPath: path.join(root, 'missing.pem'), fetch }).zoneName(), undefined);
+  await rm(root, { recursive: true, force: true });
+});

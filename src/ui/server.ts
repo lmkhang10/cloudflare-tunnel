@@ -69,6 +69,7 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (url.pathname === '/api/doctor') return handle(res, () => service.doctor());
       if (url.pathname === '/api/settings') return handle(res, async () => call('settingsView'));
       if (url.pathname === '/api/accounts') return handle(res, async () => call('listAccounts'));
+      if (url.pathname === '/api/accounts/zone') return handle(res, async () => call('accountZone', url.searchParams.get('accountId') ?? ''));
       if (url.pathname === '/api/accounts/discover') return handle(res, async () => call('discoverAccounts'));
       if (url.pathname === '/api/autostart') return handle(res, () => call('autostartStatus'));
       if (url.pathname === '/api/updates') return handle(res, async () => call('updateStatus'));
