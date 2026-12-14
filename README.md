@@ -64,6 +64,33 @@ cftunnel account list
 
 Signing in never replaces `~/.cloudflared/cert.pem`. When you create a tunnel, choose the account that manages the hostname's domain.
 
+## Protect a custom domain with Cloudflare Access
+
+A custom domain is public by default. Cloudflare Access puts a login in front of it; the [Zero Trust Free plan](https://www.cloudflare.com/plans/zero-trust-services/) covers up to 50 users.
+
+1. In Zero Trust, choose a team name and the Free plan once, and turn on **One-time PIN** under **Settings → Authentication**.
+2. [Create an API token](https://dash.cloudflare.com/profile/api-tokens) with the account permissions **Access: Apps and Policies → Edit** and **Access: Service Tokens → Edit**. The token inside `cert.pem` only covers tunnels and DNS.
+3. Save it for the account. It is read from the terminal, checked with Cloudflare, and kept in an owner-only file; `CLOUDFLARE_API_TOKEN` takes precedence when set.
+
+```bash
+cftunnel account token set work
+cftunnel access protect myapp --allow-email "alice@example.com,*@company.com"
+cftunnel access status myapp
+cftunnel access off myapp
+```
+
+CI jobs and other machines skip the login page with a service token, sent as the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers:
+
+```bash
+cftunnel access token create github-actions        # prints the secret once; it is never saved
+cftunnel access protect myapp --allow-token <TOKEN_ID>
+cftunnel access tokens                             # ids, expiry, and which projects allow each one
+cftunnel access token rotate <TOKEN_ID>            # the old secret stops working at once
+cftunnel access token revoke <TOKEN_ID>            # removes it from projects first
+```
+
+In the dashboard, **Edit** on a custom-domain project sets the allowed emails and ticks service tokens, and **Settings → Accounts → Service tokens** lists and revokes them. Creating and rotating tokens stay in the terminal so their secrets never pass through the local web service. cftunnel only edits Access applications it created (named `cftunnel: <hostname>`); it moves protection when the hostname changes and removes it when the project is deleted.
+
 ## Commands
 
 | Command | What it does |
@@ -82,7 +109,9 @@ Signing in never replaces `~/.cloudflared/cert.pem`. When you create a tunnel, c
 | `cftunnel diag [PROJECT]` | Save a cloudflared diagnostics zip from the running connector |
 | `cftunnel cleanup [PROJECT]` | Remove stale Cloudflare connections of a custom-domain tunnel |
 | `cftunnel retry [PROJECT] --replace-dns` | Run the full setup again; `--replace-dns` points a hostname that already has a DNS record at this tunnel |
-| `cftunnel account ...` | Manage Cloudflare accounts |
+| `cftunnel account ...` | Manage Cloudflare accounts; `account token set` saves the API token Access needs |
+| `cftunnel access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
+| `cftunnel access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |
 | `cftunnel doctor` | Check Node.js, cloudflared, and accounts |
@@ -104,7 +133,7 @@ cftunnel quick --url https://shop.test --allow-private-network --tls-name shop.t
 cftunnel quick --url http://127.0.0.1:8000 --allow-email "alice@example.com,*@company.com"
 ```
 
-Quick Tunnels allow up to 200 requests in flight, do not support Server-Sent Events, and get a new URL on every start. Use a custom domain for webhooks that need a stable URL. A custom domain is public unless you add a [Cloudflare Access application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) for its hostname.
+Quick Tunnels allow up to 200 requests in flight, do not support Server-Sent Events, and get a new URL on every start. Use a custom domain for webhooks that need a stable URL. A custom domain is public unless you protect it with [Cloudflare Access](#protect-a-custom-domain-with-cloudflare-access).
 
 ## Troubleshooting
 
@@ -122,7 +151,7 @@ Quick Tunnels allow up to 200 requests in flight, do not support Server-Sent Eve
 ## Privacy and security
 
 - The dashboard and API only listen on `127.0.0.1` and reject requests for other hosts.
-- Certificates are stored per account with owner-only permissions; secrets are redacted from logs.
+- Certificates and the optional Access API token are stored per account with owner-only permissions; secrets are redacted from logs. Service token secrets are printed once and never stored.
 - If the system cannot resolve a custom hostname, the diagnostic may query Cloudflare or Google Public DNS for that hostname. The optional daily update check contacts npm and GitHub. No telemetry is sent.
 
 ## Development

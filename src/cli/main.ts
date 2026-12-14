@@ -49,6 +49,9 @@ Everyday:
                               Launch the background service at login (macOS)
   cftunnel account list|discover|import <file|--all>|login|verify|rename|remove|default
                               Manage Cloudflare accounts (one certificate per account)
+  cftunnel account token set|status|clear [ACCOUNT]
+                              Save the API token Cloudflare Access needs (read from the terminal, kept in a 0600 file).
+                              CLOUDFLARE_API_TOKEN, when set, takes precedence.
   cftunnel settings [get [KEY] | set KEY VALUE]
   cftunnel update [--check]   Check for or install a new cftunnel version
   cftunnel dns check --project ID | flush
@@ -64,6 +67,13 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel edit [PROJECT] [--url URL] [--hostname HOST] [--project-name NAME] [origin options]
   cftunnel delete [PROJECT] [--local-only] [--yes]
                               Deletes the project; custom domains also lose their tunnel and DNS record unless --local-only
+  cftunnel access status|off [PROJECT]
+  cftunnel access protect [PROJECT] [--allow-email LIST] [--allow-token ID,...]
+                              Custom domains: put the hostname behind Cloudflare Access (email one-time PIN,
+                              or service tokens for CI and other machines)
+  cftunnel access tokens [--account ID]
+  cftunnel access token create NAME [--duration 8760h] | rotate ID | revoke ID
+                              Service tokens; the secret is printed once and never saved
   cftunnel diag [PROJECT]     Collect a cloudflared diagnostics zip from the running connector
   cftunnel cleanup [PROJECT]  Remove stale Cloudflare connections of a custom-domain tunnel
 
@@ -75,7 +85,7 @@ Origin options (quick, create, edit):
   --allow-email LIST          Quick Tunnels only: only these emails (or *@domain) can open the URL, via a one-time PIN.
                               Needs cloudflared 2026.9.2+. Pass "" with edit to remove it.
 
-Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account settings update dns
+Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access settings update dns
 Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project PROJECT --port PORT --dry-run --yes --json --no-open --browser --foreground
 UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
@@ -102,7 +112,7 @@ function originFlags(current: Record<string, unknown> = {}): Record<string, unkn
   return touched ? next : undefined;
 }
 function allowedEmailsFlag(): string | undefined { return args.includes('--allow-email') ? value('--allow-email') ?? '' : args.includes('--allow-emails') ? value('--allow-emails') ?? '' : undefined; }
-const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay']);
+const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration']);
 /** The project named by --project or the first positional argument, else the project saved for this folder. */
 async function projectRef(service: any, options: { required?: boolean } = {}): Promise<string | undefined> {
   let reference = value('--project');
@@ -349,12 +359,105 @@ async function account(sub = 'list') {
         await new Promise(resolve => setTimeout(resolve, 500));
       }
     }
+    if (sub === 'token') return await accountToken(service, args[2] ?? 'status', args[3] ?? value('--account'));
     if (!id) throw new Error(`Pass an account id: cftunnel account ${sub} <id>. List ids with \`cftunnel account list\`.`);
     if (sub === 'verify') return print(await service.verifyAccount(id));
     if (sub === 'rename') return print(service.renameAccount(id, args[3]));
     if (sub === 'remove') { service.removeAccount(id); return console.log('Account removed.'); }
     if (sub === 'default') return print(service.setDefaultAccount(id));
     throw new Error(`Unknown account command "${sub}".`);
+  } finally { service.close(); }
+}
+
+/** The Access API token is read from the terminal (hidden) or stdin, never from an argument that shell history would keep. */
+async function accountToken(service: any, action: string, accountId?: string) {
+  if (action === 'status') return print(service.accessTokenStatus(accountId));
+  if (action === 'clear') { const removed = service.clearAccessToken(accountId ?? ''); return console.log(removed ? 'Removed the saved Access API token.' : 'No Access API token was saved for this account.'); }
+  if (action !== 'set') throw new Error('Usage: cftunnel account token set|status|clear [ACCOUNT]');
+  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with these account permissions:\n  Access: Apps and Policies → Edit\n  Access: Service Tokens → Edit\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
+  const token = await readSecret('API token: ');
+  if (!token) throw new Error('No token was entered.');
+  await service.saveAccessToken(accountId ?? '', token);
+  const status = service.accessTokenStatus(accountId);
+  console.log(`Saved the Access API token for ${status.label}.`);
+  if (status.source === 'env') console.log('Note: CLOUDFLARE_API_TOKEN is set in this shell and takes precedence over the saved token.');
+}
+
+async function readSecret(prompt: string): Promise<string> {
+  if (!stdin.isTTY) { let data = ''; for await (const chunk of stdin) data += chunk; return data.trim(); }
+  process.stderr.write(prompt);
+  return new Promise((resolve, reject) => {
+    let input = '';
+    const done = (result?: string) => { stdin.setRawMode(false); stdin.pause(); stdin.off('data', onData); process.stderr.write('\n'); result === undefined ? reject(new Error('Cancelled.')) : resolve(result.trim()); };
+    const onData = (chunk: Buffer) => {
+      for (const char of chunk.toString('utf8')) {
+        if (char === '\r' || char === '\n') return done(input);
+        if (char === '\u0003') return done();
+        if (char === '\u007f' || char === '\b') input = input.slice(0, -1); else if (char >= ' ') input += char;
+      }
+    };
+    stdin.setRawMode(true); stdin.resume(); stdin.on('data', onData);
+  });
+}
+
+/** Positional arguments after the subcommand, skipping flags and their values. */
+function positionals(start: number): string[] {
+  const result: string[] = [];
+  for (let index = start; index < args.length; index++) { if (args[index].startsWith('-')) { if (VALUE_FLAGS.has(args[index])) index++; continue; } result.push(args[index]); }
+  return result;
+}
+
+function printCredentials(created: any, verb: string) {
+  if (flag('--json')) return print(created);
+  console.log(`${verb} service token "${created.name}" (id ${created.id}).\n`);
+  console.log(`CF-Access-Client-Id: ${created.clientId}`);
+  console.log(`CF-Access-Client-Secret: ${created.clientSecret}\n`);
+  console.log('The secret is shown only this once. Store it in your CI or app secrets now.');
+  console.log(`Allow it on a project with: cftunnel access protect PROJECT --allow-token ${created.id}`);
+}
+
+/** Cloudflare Access for custom-domain projects. Runs in this process, so secrets never cross the local HTTP service. */
+async function accessCommand(sub = 'status') {
+  if (!['status', 'protect', 'off', 'tokens', 'token'].includes(sub)) throw new Error(`Unknown access command "${sub}". Use status, protect, off, tokens, or token.`);
+  const service = localService();
+  try {
+    const account = value('--account');
+    if (sub === 'tokens') {
+      const { clients } = await service.listAccessClients(account);
+      if (flag('--json')) return print(clients);
+      if (!clients.length) return console.log('No service tokens yet. Create one with `cftunnel access token create NAME`.');
+      console.log(`${pad('ID', 37)} ${pad('NAME', 24)} ${pad('EXPIRES', 12)} USED BY`);
+      for (const item of clients) console.log(`${pad(item.id, 37)} ${pad(item.name, 24)} ${pad(item.expiresAt?.slice(0, 10) ?? '-', 12)} ${item.projects.length ? item.projects.map((id: string) => id.slice(0, 8)).join(', ') : '-'}`);
+      return;
+    }
+    if (sub === 'token') {
+      const [action, target] = positionals(2);
+      if (action === 'create') return printCredentials(await service.createAccessClient(account, target, value('--duration')), 'Created');
+      if (!target || !['rotate', 'revoke'].includes(action)) throw new Error('Usage: cftunnel access token create NAME | rotate ID | revoke ID [--account ID]');
+      if (action === 'rotate') {
+        if (!await confirm(`Rotate service token ${target}? Its current secret stops working immediately.`)) return console.log('Cancelled.');
+        return printCredentials(await service.rotateAccessClient(account, target), 'Rotated');
+      }
+      if (!await confirm(`Revoke service token ${target}? Projects that allow it are updated first, then it is deleted in Cloudflare.`)) return console.log('Cancelled.');
+      return print(await service.revokeAccessClient(account, target));
+    }
+    const [reference] = positionals(2);
+    const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
+    if (sub === 'status') return print(service.accessStatus(projectId));
+    if (sub === 'protect') {
+      const input: Record<string, unknown> = {};
+      if (args.includes('--allow-email')) input.emails = value('--allow-email') ?? '';
+      if (args.includes('--allow-token')) input.clients = value('--allow-token') ?? '';
+      const result = await service.protectProject(projectId, input);
+      for (const warning of result.warnings ?? []) console.error(`Warning: ${warning}`);
+      return print(result);
+    }
+    if (sub === 'off') {
+      const status = service.accessStatus(projectId);
+      if (!status.protected) return console.log('This project is not protected by Cloudflare Access.');
+      if (!await confirm(`Remove Access protection from ${status.hostname}? Anyone with the URL can open it again.`)) return console.log('Cancelled.');
+      return print(await service.unprotectProject(projectId));
+    }
   } finally { service.close(); }
 }
 
@@ -421,6 +524,7 @@ async function main() {
   if (command === 'autostart') return autostart(args[1]);
   if (command === 'account' || command === 'accounts') return account(args[1]);
   if (command === 'settings') return settings(args[1]);
+  if (command === 'access') return accessCommand(args[1]);
   if (command === 'update') return update();
   if (command === 'dns') return dnsCommand(args[1]);
   if (command === 'list' || command === 'ls') return listCommand();

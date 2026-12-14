@@ -192,7 +192,29 @@ function accountButtons(account) {
   return '<div class="row-actions"><button class="btn secondary sm" data-account="verify"'+id+(account.certMissing ? ' disabled' : '')+'>Verify</button>'
     +'<button class="btn ghost sm" data-account="rename"'+id+'>Rename</button>'
     +'<button class="btn ghost sm" data-account="relogin"'+id+'>Sign in again</button>'
+    +(account.accessReady ? '<button class="btn ghost sm" data-account="clients"'+id+'>Service tokens</button>' : '')
     +'<button class="btn danger sm" data-account="remove"'+id+(inUse ? ' disabled title="This account is used by a saved project"' : '')+'>Remove</button></div>';
+}
+
+/** The API token itself is set only from the terminal, so it never passes through this page. */
+function accessHint(account) {
+  return account.accessReady
+    ? '<p class="hint">Cloudflare Access: API token saved. Protect a custom domain from its Edit panel.</p>'
+    : '<p class="hint">Cloudflare Access: no API token. Run <code>cftunnel account token set '+esc(account.id)+'</code> to protect custom domains.</p>';
+}
+
+async function showAccessClients(id, card) {
+  card.querySelector('.access-clients')?.remove();
+  const box = document.createElement('div'); box.className = 'access-clients'; box.innerHTML = '<p class="hint"><span class="spinner" aria-hidden="true"></span>Loading service tokens…</p>';
+  card.append(box);
+  try {
+    const { clients } = await api('/api/accounts/'+encodeURIComponent(id)+'/access-clients');
+    box.innerHTML = (clients.length ? clients.map(c => '<div class="row-actions"><span><b>'+esc(c.name)+'</b><br><span class="hint">'+esc(c.id)
+      +(c.expiresAt ? ' · expires '+esc(String(c.expiresAt).slice(0, 10)) : '')+(c.projects.length ? ' · used by '+c.projects.length+' project(s)' : '')+'</span></span>'
+      +'<button class="btn danger sm" data-account="revoke-client" data-id="'+esc(id)+'" data-client="'+esc(c.id)+'">Revoke</button></div>').join('')
+      : '<p class="hint">No service tokens yet.</p>')
+      +'<p class="hint">Create or rotate tokens with <code>cftunnel access token create NAME</code>; the secret is shown once in the terminal.</p>';
+  } catch (error) { box.innerHTML = '<p class="hint">'+esc(error.message)+'</p>'; }
 }
 
 async function accountsHtml() {
@@ -207,7 +229,7 @@ async function accountsHtml() {
   const select = '<select aria-label="Default account" data-setting="defaultAccountId" data-saved="'+esc(selected)+'">'+accountOptionsHtml+'</select>';
   const accounts = data.accounts.map(account => '<div class="account"><div class="account-top"><b>'+esc(account.label)
     +'</b>'+accountBadge(account)+'</div><p class="hint">'+esc(account.tunnelCount)+' saved project(s) use this account.</p>'
-    +accountButtons(account)+'</div>').join('');
+    +accessHint(account)+accountButtons(account)+'</div>').join('');
   const fresh = discovery.candidates.filter(candidate => !candidate.alreadyImported && !candidate.duplicateOf);
   let importPanel = '';
   if (discovery.error) importPanel = settingsGroup('Import certificates', '<p class="hint">'+esc(discovery.error)+'</p>');
@@ -282,6 +304,13 @@ async function accountAction(action, id, button) {
     input.value = card.querySelector('.account-top b').textContent;
     input.focus();
     return;
+  }
+  if (action === 'clients') return showAccessClients(id, button.closest('.account'));
+  if (action === 'revoke-client') {
+    if (!confirm('Revoke this service token? Projects that allow it are updated first, and machines using it lose access.')) return;
+    const result = await api('/api/accounts/'+encodeURIComponent(id)+'/access-clients/revoke', { method: 'POST', body: JSON.stringify({ id: button.dataset.client }) });
+    toast(result.updatedProjects?.length ? 'Service token revoked and removed from '+result.updatedProjects.length+' project(s)' : 'Service token revoked');
+    return showAccessClients(id, button.closest('.account'));
   }
   const resource = '/api/accounts/'+encodeURIComponent(id)+'/';
   if (action === 'remove' && !confirm('Remove the local copy of this account certificate?')) return;

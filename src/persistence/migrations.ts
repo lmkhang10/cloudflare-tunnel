@@ -107,4 +107,9 @@ export const migrations: Migration[] = [{
     ALTER TABLE tunnels ADD COLUMN routed_hostname TEXT;
     CREATE INDEX IF NOT EXISTS events_project_created ON events(project_id, created_at);
   `,
+}, {
+  version: 4,
+  sql: `
+    ALTER TABLE tunnels ADD COLUMN access_json TEXT;
+  `,
 }];

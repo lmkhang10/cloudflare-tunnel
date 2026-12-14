@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { SavedAccount, StateStore } from '../persistence/store.js';
 import { readCredentialsAccountTag, readOriginCertIdentity } from '../providers/origin-cert.js';
 import type { TunnelError } from '../core/types.js';
@@ -14,6 +14,9 @@ export interface AccountCandidate { candidateId: string; fileName: string; sugge
 export interface LoginJob { id: string; state: 'running' | 'succeeded' | 'failed'; loginUrl?: string; accountId?: string; error?: TunnelError | { code: string; title: string; summary: string }; startedAt: string; finishedAt?: string; }
 
 const CANDIDATE = /^cert\.pem(\.[A-Za-z0-9._-]{1,64})?$/;
+const API_TOKEN = /^[A-Za-z0-9_-]{20,200}$/;
+/** An API token in the environment applies to every account and is never written to disk. */
+export const ACCESS_TOKEN_ENV = 'CLOUDFLARE_API_TOKEN';
 const LOGIN_JOB_TTL_MS = 30 * 60_000;
 
 /**
@@ -29,8 +32,45 @@ export class AccountService {
     this.store = options.store; this.accountsDir = options.accountsDir; this.cloudflaredHome = options.cloudflaredHome; this.adapterFor = options.adapterFor;
   }
 
-  list(defaultAccountId?: string): Array<SavedAccount & { tunnelCount: number; isDefault: boolean; certMissing: boolean }> {
-    return this.store.listAccounts().map(account => ({ ...account, tunnelCount: this.store.countTunnelsForAccount(account.id), isDefault: account.id === defaultAccountId, certMissing: !existsSync(account.certPath) }));
+  list(defaultAccountId?: string): Array<SavedAccount & { tunnelCount: number; isDefault: boolean; certMissing: boolean; accessReady: boolean }> {
+    return this.store.listAccounts().map(account => ({ ...account, tunnelCount: this.store.countTunnelsForAccount(account.id), isDefault: account.id === defaultAccountId, certMissing: !existsSync(account.certPath), accessReady: this.hasAccessToken(account.id) }));
+  }
+
+  /**
+   * The API token used for Cloudflare Access. The token in cert.pem only covers tunnels and DNS, so Access needs its own.
+   * It is kept in a 0600 file next to the account's certificate, never in the database, and never returned over HTTP.
+   */
+  setAccessToken(accountId: string, token: string): void {
+    this.store.getAccount(accountId);
+    const value = token.trim();
+    if (!API_TOKEN.test(value)) throw new Error('That does not look like a Cloudflare API token. Copy the token value shown once after you create it.');
+    const dir = path.join(this.accountsDir, accountId); mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = this.accessTokenFile(accountId); const temporary = `${target}.tmp`;
+    writeFileSync(temporary, value, { mode: 0o600 }); chmodSync(temporary, 0o600); renameSync(temporary, target);
+  }
+
+  clearAccessToken(accountId: string): boolean {
+    this.store.getAccount(accountId);
+    const file = this.accessTokenFile(accountId); const existed = existsSync(file);
+    rmSync(file, { force: true }); return existed;
+  }
+
+  hasAccessToken(accountId: string): boolean { return Boolean(this.accessToken(accountId)); }
+
+  /** Where the token comes from, for status output: the environment wins over the saved file. */
+  accessTokenSource(accountId: string): 'env' | 'file' | undefined {
+    if (process.env[ACCESS_TOKEN_ENV]?.trim()) return 'env';
+    return existsSync(this.accessTokenFile(accountId)) ? 'file' : undefined;
+  }
+
+  accessToken(accountId: string): string | undefined {
+    const fromEnv = process.env[ACCESS_TOKEN_ENV]?.trim(); if (fromEnv) return fromEnv;
+    try { const value = readFileSync(this.accessTokenFile(accountId), 'utf8').trim(); return API_TOKEN.test(value) ? value : undefined; } catch { return undefined; }
+  }
+
+  private accessTokenFile(accountId: string): string {
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(accountId)) throw new Error('Invalid account id.');
+    return path.join(this.accountsDir, accountId, 'access-api-token');
   }
 
   certPathFor(accountId?: string): string | undefined {

@@ -16,7 +16,10 @@ export interface SavedTunnel {
   allowedEmails?: string[];
   /** The hostname whose DNS route is known to point at this tunnel, so a start can skip routing it again. */
   routedHostname?: string;
+  /** Custom domain only: the Cloudflare Access application this app created for the hostname. Ids only, no secrets. */
+  access?: TunnelAccess;
 }
+export interface TunnelAccess { appId: string; hostname: string; emails: string[]; clients: string[]; }
 export interface SavedEvent { id: string; projectId?: string; severity: string; type: string; title: string; message: string; createdAt: string; }
 export interface SavedAccount { id: string; label: string; accountTag?: string; certPath: string; source: 'login' | 'import'; status: string; lastVerifiedAt?: string; createdAt: string; updatedAt: string; }
 
@@ -25,8 +28,8 @@ const projectColumns = 'id, display_name, path, profile, auto_start, created_at,
 function projectRow(row: any): SavedProject { return { id: row.id, displayName: row.display_name, path: row.path, profile: row.profile, autoStart: Boolean(row.auto_start), createdAt: row.created_at, updatedAt: row.updated_at }; }
 function parseJson<T>(value: unknown): T | undefined { if (typeof value !== 'string' || !value) return undefined; try { return JSON.parse(value) as T; } catch { return undefined; } }
 function tunnelRow(row: any): SavedTunnel {
-  const origin = parseJson<OriginOptions>(row.origin_json); const allowedEmails = parseJson<string[]>(row.allowed_emails_json);
-  return { id: row.id, projectId: row.project_id, kind: row.kind, name: row.name ?? undefined, uuid: row.uuid ?? undefined, hostname: row.hostname ?? undefined, localUrl: row.local_url ?? undefined, configPath: row.config_path ?? undefined, credentialsPath: row.credentials_path ?? undefined, accountId: row.account_id ?? undefined, origin: origin && Object.keys(origin).length ? origin : undefined, allowedEmails: allowedEmails?.length ? allowedEmails : undefined, routedHostname: row.routed_hostname ?? undefined };
+  const origin = parseJson<OriginOptions>(row.origin_json); const allowedEmails = parseJson<string[]>(row.allowed_emails_json); const access = parseJson<TunnelAccess>(row.access_json);
+  return { id: row.id, projectId: row.project_id, kind: row.kind, name: row.name ?? undefined, uuid: row.uuid ?? undefined, hostname: row.hostname ?? undefined, localUrl: row.local_url ?? undefined, configPath: row.config_path ?? undefined, credentialsPath: row.credentials_path ?? undefined, accountId: row.account_id ?? undefined, origin: origin && Object.keys(origin).length ? origin : undefined, allowedEmails: allowedEmails?.length ? allowedEmails : undefined, routedHostname: row.routed_hostname ?? undefined, access: access?.appId ? access : undefined };
 }
 function accountRow(row: any): SavedAccount { return { id: row.id, label: row.label, accountTag: row.account_tag ?? undefined, certPath: row.cert_path, source: row.source, status: row.status, lastVerifiedAt: row.last_verified_at ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at }; }
 
@@ -77,16 +80,18 @@ export class StateStore {
   }
 
   saveTunnel(input: Omit<SavedTunnel, 'id'>): SavedTunnel {
-    const existing = this.db.prepare('SELECT id FROM tunnels WHERE project_id=? ORDER BY updated_at DESC LIMIT 1').get(input.projectId) as { id: string } | undefined;
+    const existing = this.db.prepare('SELECT id, access_json FROM tunnels WHERE project_id=? ORDER BY updated_at DESC LIMIT 1').get(input.projectId) as { id: string; access_json: string | null } | undefined;
     const id = existing?.id ?? crypto.randomUUID(); const now = new Date().toISOString();
     const origin = input.origin && Object.keys(input.origin).length ? JSON.stringify(input.origin) : null;
     const allowedEmails = input.allowedEmails?.length ? JSON.stringify(input.allowedEmails) : null;
-    this.db.prepare(`INSERT INTO tunnels(id, project_id, kind, name, uuid, hostname, local_url, config_path, credentials_path, account_id, origin_json, allowed_emails_json, routed_hostname, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    // Workflows rebuild the row without knowing about Access; keep the saved application unless the caller sets it.
+    const access = 'access' in input ? (input.access?.appId ? JSON.stringify(input.access) : null) : existing?.access_json ?? null;
+    this.db.prepare(`INSERT INTO tunnels(id, project_id, kind, name, uuid, hostname, local_url, config_path, credentials_path, account_id, origin_json, allowed_emails_json, routed_hostname, access_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, name=excluded.name, uuid=excluded.uuid, hostname=excluded.hostname,
       local_url=excluded.local_url, config_path=excluded.config_path, credentials_path=excluded.credentials_path, account_id=excluded.account_id,
-      origin_json=excluded.origin_json, allowed_emails_json=excluded.allowed_emails_json, routed_hostname=excluded.routed_hostname, updated_at=excluded.updated_at`)
-      .run(id, input.projectId, input.kind, input.name ?? null, input.uuid ?? null, input.hostname ?? null, input.localUrl ?? null, input.configPath ?? null, input.credentialsPath ?? null, input.accountId ?? null, origin, allowedEmails, input.routedHostname ?? null, now, now);
+      origin_json=excluded.origin_json, allowed_emails_json=excluded.allowed_emails_json, routed_hostname=excluded.routed_hostname, access_json=excluded.access_json, updated_at=excluded.updated_at`)
+      .run(id, input.projectId, input.kind, input.name ?? null, input.uuid ?? null, input.hostname ?? null, input.localUrl ?? null, input.configPath ?? null, input.credentialsPath ?? null, input.accountId ?? null, origin, allowedEmails, input.routedHostname ?? null, access, now, now);
     return { id, ...input };
   }
 
@@ -96,6 +101,8 @@ export class StateStore {
   }
 
   listTunnels(): SavedTunnel[] { return (this.db.prepare('SELECT * FROM tunnels ORDER BY updated_at DESC').all() as any[]).map(tunnelRow); }
+
+  setTunnelAccess(tunnelId: string, access: TunnelAccess | undefined): void { this.db.prepare('UPDATE tunnels SET access_json=? WHERE id=?').run(access?.appId ? JSON.stringify(access) : null, tunnelId); }
 
   assignTunnelAccount(tunnelId: string, accountId: string | null): void { this.db.prepare('UPDATE tunnels SET account_id=? WHERE id=?').run(accountId, tunnelId); }
 

@@ -76,6 +76,10 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (url.pathname === '/api/events') return handle(res, async () => call('listEvents', Number(url.searchParams.get('after') ?? 0) || 0));
       const login = url.pathname.match(/^\/api\/accounts\/login\/([^/]+)$/);
       if (login) return handle(res, async () => call('getAccountLogin', id(login[1])));
+      const accessView = url.pathname.match(/^\/api\/projects\/([^/]+)\/access$/);
+      if (accessView) return handle(res, async () => call('accessStatus', id(accessView[1])));
+      const clients = url.pathname.match(/^\/api\/accounts\/([^/]+)\/access-clients$/);
+      if (clients) return handle(res, async () => call('listAccessClients', id(clients[1])));
       const detail = url.pathname.match(/^\/api\/projects\/([^/]+)$/);
       if (detail) return handle(res, () => service.getProject(id(detail[1])));
       const projectView = url.pathname.match(/^\/api\/projects\/([^/]+)\/(logs|qr|events)$/);
@@ -112,6 +116,11 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       }
       const action = url.pathname.match(/^\/api\/projects\/([^/]+)\/(start|stop|retry|restart|replace-dns|replace-tunnel)$/);
       if (action) return handle(res, () => action[2] === 'replace-dns' ? call('replaceDns', id(action[1])) : action[2] === 'replace-tunnel' ? call('replaceTunnel', id(action[1])) : service[action[2]](id(action[1])));
+      // Creating or rotating a service token returns its secret, so those stay in the CLI and are not routed here.
+      const access = url.pathname.match(/^\/api\/projects\/([^/]+)\/access(\/off)?$/);
+      if (access) return handle(res, () => access[2] ? call('unprotectProject', id(access[1])) : call('protectProject', id(access[1]), { emails: body.emails, clients: body.clients }));
+      const revoke = url.pathname.match(/^\/api\/accounts\/([^/]+)\/access-clients\/revoke$/);
+      if (revoke) return handle(res, () => call('revokeAccessClient', id(revoke[1]), body.id));
       const dnsCheck = url.pathname.match(/^\/api\/projects\/([^/]+)\/dns-check$/);
       if (dnsCheck) return handle(res, () => call('checkProjectDns', id(dnsCheck[1])));
       const tools = url.pathname.match(/^\/api\/projects\/([^/]+)\/(diagnostics|cleanup-connections)$/);
