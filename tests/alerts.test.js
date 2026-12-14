@@ -155,7 +155,7 @@ test('saves an account token that covers only alerts and reports what it covers'
   const blocked = new AlertsManager({ store: h.store, accounts: h.accounts, resolveAccountId: id => id, clientFor: (t, tag) => new CloudflareAlertsClient({ token: t, accountTag: tag, fetch: forbidden }) });
   const nothing = new TunnelKitService({ store: h.store, supervisor: {}, quickWorkflow: {}, namedWorkflow: {}, cloudflare: {}, accounts: h.accounts, access, alerts: blocked });
   h.accounts.clearAccessToken(h.account.id);
-  await assert.rejects(nothing.saveAccountToken(h.account.id, API_TOKEN), /neither Cloudflare Access nor Notifications/);
+  await assert.rejects(nothing.saveAccountToken(h.account.id, API_TOKEN), /none of Cloudflare Access, Notifications or Workers/);
   assert.equal(h.accounts.hasAccessToken(h.account.id), false);
   await h.dispose();
 });

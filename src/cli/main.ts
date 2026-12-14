@@ -18,6 +18,7 @@ import { withSystemResolver } from '../providers/executables.js';
 import { spawn } from 'node:child_process';
 import { createServer as netServer } from 'node:net';
 import { accessTcpArgs, clientHint, sshConfigSnippet } from '../core/tcp-origin.js';
+import { formatBytes } from '../core/offline-page.js';
 
 const args = process.argv.slice(2); const command = args[0] ?? 'launch';
 // Foreground commands spawn cloudflared too; give it the system resolver like the daemon does.
@@ -53,7 +54,8 @@ Everyday:
   cftunnel account list|discover|import <file|--all>|login|verify|rename|remove|default
                               Manage Cloudflare accounts (one certificate per account)
   cftunnel account token set|status|clear [ACCOUNT]
-                              Save the API token Access and alerts need (read from the terminal, kept in a 0600 file).
+                              Save the API token that Access, alerts, offline pages and traffic numbers need
+                              (read from the terminal, kept in a 0600 file).
                               CLOUDFLARE_API_TOKEN, when set, takes precedence.
   cftunnel settings [get [KEY] | set KEY VALUE]
   cftunnel update [--check]   Check for or install a new cftunnel version
@@ -80,9 +82,14 @@ Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project 
   cftunnel alerts telegram [--chat ID] | status | off [--account ID]
                               Cloudflare sends tunnel health changes (Healthy, Degraded, Down, Inactive) to Telegram,
                               even when this computer is off. The bot token goes to Cloudflare and is never saved here.
+  cftunnel offline on [PROJECT] [--title TEXT] [--message TEXT] | off | status
+                              Custom domains: show your own "back soon" page instead of a Cloudflare error whenever the
+                              tunnel or the app is down, even with this computer asleep. Runs as a Cloudflare Worker.
+  cftunnel stats [PROJECT] [--hours 1-24] [--json]
+                              Requests, visits, errors and data for a custom domain, from Cloudflare's analytics
   cftunnel doctor [PROJECT] [--deep] [--json]
                               Check this computer; --deep (or a PROJECT) also asks Cloudflare about accounts, API token,
-                              tunnels, DNS records, Access apps, alerts, service tokens and network routes. Read only.
+                              tunnels, DNS records, Access apps, alerts, service tokens, offline pages and network routes. Read only.
   cftunnel network list|add|remove [PROJECT] [CIDR] [--vnet NAME] [--allow-public]
                               Send a private network (such as 192.168.1.0/24) through a custom-domain tunnel, so devices
                               signed in to WARP for this Zero Trust organization can reach it. remove takes a CIDR or route id.
@@ -100,7 +107,7 @@ Origin options (quick, create, edit):
   --allow-email LIST          Quick Tunnels only: only these emails (or *@domain) can open the URL, via a one-time PIN.
                               Needs cloudflared 2026.9.2+. Pass "" with edit to remove it.
 
-Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts connect network settings update dns
+Commands: init create quick start stop restart status retry list url logs edit delete diag cleanup doctor ui tray daemon autostart account access alerts offline stats connect network settings update dns
 Options: --replace-dns (with retry: replace an existing DNS record) --url URL --name NAME --hostname HOST --path DIR --project-name NAME --profile custom|laravel --account ID --project PROJECT --port PORT --dry-run --yes --json --no-open --browser --foreground
 UI port precedence: --port, CLOUDFLARE_TUNNEL_KIT_UI_PORT, the uiPort setting, automatic
 The UI always binds to 127.0.0.1.
@@ -127,7 +134,7 @@ function originFlags(current: Record<string, unknown> = {}): Record<string, unkn
   return touched ? next : undefined;
 }
 function allowedEmailsFlag(): string | undefined { return args.includes('--allow-email') ? value('--allow-email') ?? '' : args.includes('--allow-emails') ? value('--allow-emails') ?? '' : undefined; }
-const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet']);
+const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet', '--title', '--message', '--hours']);
 /** The project named by --project or the first positional argument, else the project saved for this folder. */
 async function projectRef(service: any, options: { required?: boolean } = {}): Promise<string | undefined> {
   let reference = value('--project');
@@ -390,13 +397,15 @@ async function accountToken(service: any, action: string, accountId?: string) {
   if (action === 'status') return print(service.accessTokenStatus(accountId));
   if (action === 'clear') { const removed = service.clearAccessToken(accountId ?? ''); return console.log(removed ? 'Removed the saved Access API token.' : 'No Access API token was saved for this account.'); }
   if (action !== 'set') throw new Error('Usage: cftunnel account token set|status|clear [ACCOUNT]');
-  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the account permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
+  console.error('Create a token at https://dash.cloudflare.com/profile/api-tokens with the permissions for what you use:\n  Access (protect custom domains): Access: Apps and Policies → Edit, Access: Service Tokens → Edit\n  Alerts (tunnel health to Telegram): Notifications → Edit\n  Offline page: Workers Scripts → Edit (account), Workers Routes → Edit and Zone → Read (zone)\n  Traffic numbers: Zone → Read and Analytics → Read (zone)\nThen paste it here. It is checked with Cloudflare and saved only on this computer.');
   const token = await readSecret('API token: ');
   if (!token) throw new Error('No token was entered.');
   const saved = await service.saveAccountToken(accountId ?? '', token);
   console.log(`Saved the API token for ${saved.label}.`);
   console.log(`  Access: ${saved.access === 'ready' ? 'ready' : `not available. ${saved.access}`}`);
   console.log(`  Alerts: ${saved.alerts === 'ready' ? 'ready' : `not available. ${saved.alerts}`}`);
+  console.log(`  Offline page (Workers): ${saved.workers === 'ready' ? 'ready' : `not available. ${saved.workers}`}`);
+  console.log('  Traffic numbers: checked when you first run `cftunnel stats` (needs Analytics → Read).');
   const status = service.accessTokenStatus(accountId);
   if (status.source === 'env') console.log('Note: CLOUDFLARE_API_TOKEN is set in this shell and takes precedence over the saved token.');
 }
@@ -520,6 +529,63 @@ async function alertsCommand(sub = 'status') {
     const status = await service.setupTelegramAlerts(account, { botToken, chatId: chatId! });
     console.log(`Tunnel health alerts for ${status.label} now go to Telegram chat ${status.chat}. A test message was sent there.`);
   } finally { service.close(); }
+}
+
+/** `cftunnel offline on|off|status [PROJECT]`: an offline page served by a Cloudflare Worker while the tunnel is down. */
+async function offlineCommand(sub = 'status') {
+  if (!['status', 'on', 'off'].includes(sub)) throw new Error(`Unknown offline command "${sub}". Use status, on, or off.`);
+  const service = localService();
+  try {
+    const [reference] = positionals(2);
+    const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
+    if (sub === 'status') {
+      const status = service.offlineStatus(projectId);
+      if (flag('--json')) return print(status);
+      if (status.enabled) return console.log(`${status.hostname} shows "${status.title}" when the tunnel is down (Worker ${status.script}, since ${status.createdAt?.slice(0, 10)}).\nMessage: ${status.message}`);
+      return console.log(status.available ? `No offline page for ${status.hostname}. Turn it on with \`cftunnel offline on\`.` : status.reason);
+    }
+    if (sub === 'off') {
+      const status = service.offlineStatus(projectId);
+      if (!status.enabled) return console.log('This project has no offline page.');
+      if (!await confirm(`Remove the offline page from ${status.hostname}? Its Worker and route are deleted in Cloudflare.`)) return console.log('Cancelled.');
+      const result = await service.disableOfflinePage(projectId);
+      return console.log(`Removed the offline page from ${result.hostname}.`);
+    }
+    const input: Record<string, unknown> = {};
+    if (args.includes('--title')) input.title = value('--title') ?? '';
+    if (args.includes('--message')) input.message = value('--message') ?? '';
+    const before = service.offlineStatus(projectId);
+    if (!before.enabled && !await confirm(`Put a Cloudflare Worker in front of ${before.hostname ?? 'this project'}? It passes every request through and shows the offline page only when the tunnel is down.`)) return console.log('Cancelled.');
+    const result = await service.enableOfflinePage(projectId, input);
+    for (const warning of result.warnings ?? []) console.error(`Note: ${warning}`);
+    if (flag('--json')) return print(result);
+    console.log(`${before.enabled ? 'Updated' : 'Turned on'} the offline page for ${result.hostname}: "${result.title}".`);
+  } finally { service.close(); }
+}
+
+/** `cftunnel stats [PROJECT] [--hours N]`: edge traffic for a custom domain. */
+async function statsCommand() {
+  const [reference] = positionals(1);
+  const service = localService();
+  try {
+    const projectId = service.resolveProjectId(reference ?? value('--project') ?? process.cwd());
+    const stats = await service.projectTraffic(projectId, value('--hours') ?? 24);
+    if (flag('--json')) return print(stats);
+    const n = (count: number) => count.toLocaleString('en-US');
+    const pct = (rate: number) => rate ? ` (${(rate * 100).toFixed(rate < 0.01 ? 2 : 1)}%)` : '';
+    console.log(`${stats.hostname}: last ${stats.hours} hour${stats.hours === 1 ? '' : 's'}`);
+    if (!stats.requests) return console.log('  No requests reached Cloudflare for this hostname in that time.');
+    console.log(`  Requests ${n(stats.requests)}   Visits ${n(stats.visits)}   Data ${formatBytes(stats.bytes)}`);
+    console.log(`  2xx ${n(stats.classes['2xx'])} · 3xx ${n(stats.classes['3xx'])} · 4xx ${n(stats.classes['4xx'])}${pct(stats.clientErrorRate)} · 5xx ${n(stats.classes['5xx'])}${pct(stats.serverErrorRate)}`);
+    if (stats.topErrors.length) console.log(`  Top errors: ${stats.topErrors.map((item: any) => `${item.status} ×${n(item.count)}`).join(', ')}`);
+    console.log(`  Per hour (UTC ${stats.hourly[0]?.hour.slice(11, 16)} → now): ${sparkline(stats.hourly.map((item: any) => item.count))}`);
+    if (stats.classes['5xx'] && stats.topErrors.some((item: any) => [502, 503, 504, 530].includes(item.status))) console.log('  5xx such as 502 or 530 usually mean the app or the tunnel was down. 503 also counts the offline page.');
+  } finally { service.close(); }
+}
+
+function sparkline(values: number[]): string {
+  const bars = '▁▂▃▄▅▆▇█'; const max = Math.max(...values, 0);
+  return values.map(count => !count ? ' ' : bars[Math.min(bars.length - 1, Math.floor((count / max) * (bars.length - 1)))]).join('');
 }
 
 /** `cftunnel doctor [PROJECT] [--deep] [--json]`: local checks, plus Cloudflare checks with --deep or a project. */
@@ -674,6 +740,8 @@ async function main() {
   if (command === 'settings') return settings(args[1]);
   if (command === 'access') return accessCommand(args[1]);
   if (command === 'alerts') return alertsCommand(args[1]);
+  if (command === 'offline') return offlineCommand(args[1]);
+  if (command === 'stats') return statsCommand();
   if (command === 'connect') return connectHostCommand();
   if (command === 'network') return networkCommand(args[1]);
   if (command === 'update') return update();

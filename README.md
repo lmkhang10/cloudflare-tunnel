@@ -19,6 +19,7 @@ Built and maintained by [Field Tech Vietnam](https://field.vn).
 - **Real health**: each connector gets its own cloudflared metrics port, so the dashboard shows whether it is actually connected to Cloudflare, and the background service restarts connectors that hang or lose their connection.
 - **Works with dev servers**: set the Host header, the local TLS server name, or allow `myapp.test` / `host.docker.internal` origins (Vite, Valet, Herd, Docker).
 - **Share privately**: limit a Quick Tunnel to listed emails or `*@company.com` with a one-time PIN (cloudflared 2026.9.2+).
+- **Offline page and traffic numbers** for custom domains: your own "back soon" page instead of a Cloudflare error while the tunnel is down, and requests, errors and data per hostname from Cloudflare's analytics.
 - **Scriptable CLI**: `cftunnel list`, `cftunnel url` (with a QR code for phones), `cftunnel logs -f`; commands find the project from the current folder.
 
 ## Requirements
@@ -116,9 +117,10 @@ A browser window opens for the Access login. Scripts can use a service token ins
 | Per account | Per custom-domain project |
 | --- | --- |
 | Certificate still signs in | Tunnel still exists; stale connections or a connector with no connection |
-| API token works for Access and alerts when they are in use | DNS record is a proxied CNAME to this tunnel; hostnames Universal SSL does not cover |
+| API token works for Access, alerts and offline pages when they are in use | DNS record is a proxied CNAME to this tunnel; hostnames Universal SSL does not cover |
 | Telegram alert still exists and its last delivery | Local app (HTTP or TCP) answers |
 | Service tokens in use that expired, expire within 30 days, or were deleted | Access app still exists and One-time PIN is on for email rules |
+| | Offline page route still exists and still runs the offline Worker |
 | | Network routes and WARP Split Tunnels |
 
 ## Reach a whole private network with WARP
@@ -137,6 +139,31 @@ Only private ranges are accepted unless you pass `--allow-public`; loopback and 
 - Every enrolled device can reach the route. Add a Gateway network policy if only some people should.
 
 Deleting the project also deletes its routes.
+
+## An offline page when the tunnel is down
+
+When a custom domain's tunnel or app is down, visitors normally get a Cloudflare error page (1033 or 502). `cftunnel offline on` replaces it with your own page. It runs as a small [Cloudflare Worker](https://developers.cloudflare.com/workers/) in front of the hostname, so it also works while this computer is asleep or switched off.
+
+The Worker passes every request through to the tunnel unchanged. Only when Cloudflare answers 502, 504 or 530 (the tunnel has no connector, or cloudflared cannot reach the app) does it answer instead: an HTML page for browsers (it reloads itself every 30 seconds), a short text body for API clients, both with status 503 and `Retry-After`.
+
+1. Add to the account's API token the account permission **Workers Scripts → Edit** and the zone permissions **Workers Routes → Edit** and **Zone → Read**, then save it with `cftunnel account token set`.
+2. Turn it on, optionally with your own text:
+
+```bash
+cftunnel offline on myapp --title "Back soon" --message "We are deploying. Try again in a few minutes."
+cftunnel offline status myapp
+cftunnel offline off myapp
+```
+
+The dashboard's **Edit** drawer has the same switch and text. cftunnel creates one Worker (`cftunnel-offline-<hostname>`) and one route (`<hostname>/*`) per project, moves them when the hostname changes, and deletes them with the project. It never takes over a route that already exists for the hostname.
+
+**Free plan limit:** every request to the hostname runs through the Worker, and Workers Free allows 100,000 requests a day per account. Past that, Cloudflare shows error 1027 until midnight UTC, unless you set the route to **Fail open** in the Cloudflare dashboard (Workers Routes), which then skips the Worker instead. Leave the offline page off for busy hostnames.
+
+## Traffic numbers
+
+`cftunnel stats myapp` shows the last 24 hours for a custom domain, as Cloudflare saw it: requests, visits, data served, responses by status class with the error rate, the most common error codes, and requests per hour. `--hours 1` to `24` changes the window, and `--json` prints everything. In the dashboard, open a project's **Details** and choose **Show traffic (24h)**.
+
+The numbers come from the [GraphQL Analytics API](https://developers.cloudflare.com/analytics/graphql-api/) (`httpRequestsAdaptiveGroups`, available on the Free plan). The token needs the zone permissions **Zone → Read** and **Analytics → Read**. A rise in 502 or 530 usually means the app or the tunnel was down; 503 also counts views of the offline page.
 
 ## Tunnel health alerts in Telegram
 
@@ -172,11 +199,13 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftunnel diag [PROJECT]` | Save a cloudflared diagnostics zip from the running connector |
 | `cftunnel cleanup [PROJECT]` | Remove stale Cloudflare connections of a custom-domain tunnel |
 | `cftunnel retry [PROJECT] --replace-dns` | Run the full setup again; `--replace-dns` points a hostname that already has a DNS record at this tunnel |
-| `cftunnel account ...` | Manage Cloudflare accounts; `account token set` saves the API token Access and alerts need |
+| `cftunnel account ...` | Manage Cloudflare accounts; `account token set` saves the API token that Access, alerts, the offline page and stats need |
 | `cftunnel access protect\|off\|status [PROJECT]` | Put a custom domain behind Cloudflare Access (email PIN or service tokens) |
 | `cftunnel access tokens` / `access token create\|rotate\|revoke` | Manage service tokens for CI and other machines |
 | `cftunnel network list\|add\|remove [PROJECT] [CIDR]` | Send a private network through a custom-domain tunnel for WARP clients |
 | `cftunnel connect HOSTNAME [--port N]` | Reach a TCP custom domain (SSH, RDP, databases) on a local port; `--ssh-config` prints an `~/.ssh/config` entry |
+| `cftunnel offline on\|off\|status [PROJECT]` | Show your own page instead of a Cloudflare error while a custom domain is down |
+| `cftunnel stats [PROJECT] [--hours N]` | Requests, visits, errors and data for a custom domain over the last 1 to 24 hours |
 | `cftunnel alerts telegram\|status\|off` | Cloudflare sends tunnel health changes to Telegram, even when this computer is off |
 | `cftunnel settings get\|set KEY VALUE` | Read or change settings |
 | `cftunnel update [--check]` | Check for or install a new version |

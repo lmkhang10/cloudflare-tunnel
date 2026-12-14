@@ -117,4 +117,9 @@ export const migrations: Migration[] = [{
   sql: `
     ALTER TABLE cloudflare_accounts ADD COLUMN alerts_json TEXT;
   `,
+}, {
+  version: 6,
+  sql: `
+    ALTER TABLE tunnels ADD COLUMN offline_json TEXT;
+  `,
 }];
