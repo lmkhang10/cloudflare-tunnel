@@ -2,6 +2,7 @@ import { createServer as httpServer, type IncomingMessage, type Server, type Ser
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dashboardPage } from './page.js';
+import { resolveLocale } from '../i18n/index.js';
 
 const emptyService = {
   listProjects: async () => [], getProject: async () => ({}), doctor: async () => ({ ok: true, checks: [] }),
@@ -57,7 +58,12 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
     const id = (value: string) => decodeURIComponent(value);
     if (req.method === 'GET') {
       if (url.pathname === '/api/stream') return stream.open(req, res);
-      if (url.pathname === '/') return html(res, dashboardPage(options.version, { shell: url.searchParams.get('shell') === 'desktop' ? 'desktop' : 'browser', daemon: Boolean(options.daemon) }));
+      if (url.pathname === '/') {
+        // The language setting wins; Auto follows the browser's (or Electron's) Accept-Language.
+        const language = await Promise.resolve().then(() => service.settingsView?.()?.values?.language).catch(() => undefined);
+        const locale = resolveLocale(language, String(req.headers['accept-language'] ?? ''));
+        return html(res, dashboardPage(options.version, { shell: url.searchParams.get('shell') === 'desktop' ? 'desktop' : 'browser', daemon: Boolean(options.daemon), locale }));
+      }
       if (url.pathname === '/logo.png' || url.pathname === '/favicon.png') {
         const body = image(url.pathname.slice(1) as 'logo.png' | 'favicon.png');
         if (!body) return json(res, { error: 'Not found.' }, 404);

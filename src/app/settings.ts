@@ -9,6 +9,7 @@ type Descriptor =
 export type SettingDefinition = Descriptor & { key: string; group: SettingGroup; label: string; hint?: string };
 
 export const settingDefinitions = [
+  { key: 'language', group: 'general', type: 'enum', default: 'auto', values: ['auto', 'en', 'vi', 'zh', 'ko', 'ja'], label: 'Language', hint: 'Auto follows your browser or system language.' },
   { key: 'trayEnabled', group: 'general', type: 'boolean', default: true, label: 'Start the tray app with the service', hint: 'Applies after the background service restarts.' },
   { key: 'openWindowOnLaunch', group: 'general', type: 'boolean', default: false, label: 'Open the dashboard when the tray starts automatically' },
   { key: 'showDockIcon', group: 'general', type: 'boolean', default: false, label: 'Always show the Dock icon (macOS)', hint: 'Off shows it only while the window is open. Keep the app in the Dock from ~/Applications/Cloudflare Tool Kit.app.' },

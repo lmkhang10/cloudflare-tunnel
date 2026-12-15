@@ -26,6 +26,7 @@ Built and maintained by [Field Tech Vietnam](https://field.vn).
 - **Offline page, no-cache switch and traffic numbers** for custom domains: your own "back soon" page instead of a Cloudflare error while the tunnel is down, a switch that stops Cloudflare caching a hostname while you develop, and requests, errors and data per hostname from Cloudflare's analytics.
 - **Health alerts in Telegram** from Cloudflare itself, so they arrive even when this computer is asleep or off.
 - **Doctor with one-click repairs**: checks this computer and what was set up in Cloudflare, and the dashboard fixes most problems it finds with one button.
+- **Dashboard and menu bar in five languages**: English, Tiếng Việt, 简体中文, 한국어 and 日本語. **Settings → General → Language** picks one; Auto follows the browser or system language.
 - **Scriptable CLI**: `cftk list`, `cftk url` (with a QR code for phones), `cftk logs -f`; commands find the project from the current folder.
 
 ## Renamed from Cloudflare Tunnel Kit
@@ -437,6 +438,8 @@ npm install
 npm test
 node dist/cli/main.js          # run the local build
 ```
+
+Interface text is translated with `t('English text')`: the English text is the key into `src/i18n/locales/*.ts`. After adding or changing a string, `node scripts/i18n-keys.mjs` lists every key, and `tests/i18n.test.js` fails until each language has it.
 
 Publish with `make publish` after bumping the version in `package.json`, or `make release BUMP=patch|minor|major` to bump, publish and push the tag in one step.
 

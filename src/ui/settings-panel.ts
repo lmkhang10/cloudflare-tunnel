@@ -1,8 +1,8 @@
 // Runs in the dashboard's inline script. Its helpers share the local API client and dialog state.
 export const settingsPanelScript = String.raw`
 const settingsTabs = [
-  ['general', 'General'], ['tunnels', 'Tunnels'], ['accounts', 'Accounts'],
-  ['cloudflared', 'Connector'], ['notifications', 'Notifications'], ['updates', 'Updates'],
+  ['general', t('General')], ['tunnels', t('Tunnels')], ['accounts', t('Accounts')],
+  ['cloudflared', t('Connector')], ['notifications', t('Notifications')], ['updates', t('Updates')],
 ];
 const settingDependencies = {
   maxRestartAttempts: 'autoRestartOnCrash',
@@ -51,14 +51,18 @@ function settingsFields(data, keys, extra = {}) {
     const { values } = data;
     const value = values[key];
     const dependency = settingDependencies[key];
-    const controlAttrs = 'data-setting="'+esc(key)+'" data-saved="'+esc(value)+'" aria-label="'+esc(def.label)+'"'
+    // Setting labels and hints come from the server in English; their keys are harvested from settings.ts.
+    const label = t(def.label), hint = def.hint ? t(def.hint) : def.hint;
+    const controlAttrs = 'data-setting="'+esc(key)+'" data-saved="'+esc(value)+'" aria-label="'+esc(label)+'"'
       +(dependency ? ' data-requires-setting="'+dependency+'"'+(values[dependency] ? '' : ' disabled') : '');
     let control;
     if (def.type === 'boolean') control = switchControl(controlAttrs, value);
+    else if (def.type === 'enum' && key === 'language') control = '<select '+controlAttrs+'>'+def.values.map(option => '<option value="'+esc(option)+'"'+(option === value ? ' selected' : '')+'>'
+      +esc(option === 'auto' ? t('Auto') : ((boot.languages || []).find(([code]) => code === option)?.[1] || option))+'</option>').join('')+'</select>';
     else if (def.type === 'enum') control = '<select '+controlAttrs+'>'+def.values.map(option => '<option'+(option === value ? ' selected' : '')+'>'+esc(option)+'</option>').join('')+'</select>';
     else if (def.type === 'integer') control = '<input type="number" '+controlAttrs+' min="'+esc(def.min)+'" max="'+esc(def.max)+'" step="1" value="'+esc(value)+'">';
-    else control = '<input type="text" '+controlAttrs+' value="'+esc(value)+'" placeholder="Auto-detect">';
-    return settingRow(def.label, extra[key] || def.hint, control, def.type === 'boolean');
+    else control = '<input type="text" '+controlAttrs+' value="'+esc(value)+'" placeholder="'+esc(t('Auto-detect'))+'">';
+    return settingRow(label, extra[key] || hint, control, def.type === 'boolean');
   }).join('');
 }
 
@@ -70,78 +74,81 @@ function desktopAvailable(data) {
   return boot.shell === 'desktop' || Boolean(data.capabilities?.desktopInstalled);
 }
 
-const installDesktopHint = '<p class="hint">Run <code>cftk tray</code> to install and open the desktop app.</p>';
+const installDesktopHint = '<p class="hint">'+t('Run <code>cftk tray</code> to install and open the desktop app.')+'</p>';
 
 async function generalSettings(data) {
   let service;
   if (boot.daemon) {
     const activePort = location.port || '80';
     const portField = settingsFields(data, ['uiPort'], {
-      uiPort: 'Active port: '+activePort+'. Enter 0 to pick a port automatically. A saved port applies after the service restarts.',
+      uiPort: t('Active port: {port}. Enter 0 to pick a port automatically. A saved port applies after the service restarts.', { port: activePort }),
     });
     let login = '';
     if (data.capabilities?.platform === 'darwin') {
       try { login = await autostartBlock(); }
       catch (error) { login = '<div class="notice warning">'+esc(error.message)+'</div>'; }
     }
-    service = settingsGroup('Background service', portField + login
-      +'<details class="settings-service-actions"><summary>Service actions</summary><p class="hint">Stopping the service disconnects all running tunnels.</p><button class="btn danger sm" data-service="shutdown">Stop the service</button></details>');
+    service = settingsGroup(t('Background service'), portField + login
+      +'<details class="settings-service-actions"><summary>'+t('Service actions')+'</summary><p class="hint">'+t('Stopping the service disconnects all running tunnels.')
+      +'</p><button class="btn danger sm" data-service="shutdown">'+t('Stop the service')+'</button></details>');
   } else {
-    service = settingsGroup('Foreground session', '<p class="hint">Run <code>cftk daemon start</code> to manage a background service and its startup settings.</p>');
+    service = settingsGroup(t('Foreground session'), '<p class="hint">'+t('Run <code>cftk daemon start</code> to manage a background service and its startup settings.')+'</p>');
   }
   const desktopKeys = [
     ...(boot.daemon ? ['trayEnabled', 'openWindowOnLaunch'] : []),
     ...(data.capabilities?.platform === 'darwin' ? ['showDockIcon'] : []),
   ];
-  return service + (desktopAvailable(data)
-    ? (desktopKeys.length ? settingsGroup('Desktop app', settingsFields(data, desktopKeys)) : '')
-    : settingsGroup('Desktop app', installDesktopHint));
+  // The language row works in every mode: the page itself is what it changes.
+  const language = '<section class="settings-group">'+settingsFields(data, ['language'])+'</section>';
+  return language + service + (desktopAvailable(data)
+    ? (desktopKeys.length ? settingsGroup(t('Desktop app'), settingsFields(data, desktopKeys)) : '')
+    : settingsGroup(t('Desktop app'), installDesktopHint));
 }
 
 async function autostartBlock() {
   const state = await api('/api/autostart');
   if (!state.supported) return '';
-  const control = switchControl('data-autostart data-saved="'+state.enabled+'" data-loaded="'+state.loaded+'" aria-label="Launch at login"', state.enabled);
-  return settingRow('Launch at login', state.detail, control, true)
-    +(state.stale ? '<button class="btn secondary sm" data-autostart-repair'+(state.loaded ? ' data-loaded="true"' : '')+'>Repair login item</button>' : '');
+  const control = switchControl('data-autostart data-saved="'+state.enabled+'" data-loaded="'+state.loaded+'" aria-label="'+esc(t('Launch at login'))+'"', state.enabled);
+  return settingRow(t('Launch at login'), state.detail, control, true)
+    +(state.stale ? '<button class="btn secondary sm" data-autostart-repair'+(state.loaded ? ' data-loaded="true"' : '')+'>'+t('Repair login item')+'</button>' : '');
 }
 
 function tunnelSettings(data) {
-  if (!boot.daemon) return '<p class="hint">Project auto-start and crash recovery apply to the background service.</p>';
-  return settingsGroup('When the service starts', settingsFields(data, ['restoreTunnelsOnLaunch']))
-    + settingsGroup('After a connector stops unexpectedly', settingsFields(data, ['autoRestartOnCrash', 'maxRestartAttempts'], {
-      maxRestartAttempts: 'Used when automatic restart is on.',
+  if (!boot.daemon) return '<p class="hint">'+t('Project auto-start and crash recovery apply to the background service.')+'</p>';
+  return settingsGroup(t('When the service starts'), settingsFields(data, ['restoreTunnelsOnLaunch']))
+    + settingsGroup(t('After a connector stops unexpectedly'), settingsFields(data, ['autoRestartOnCrash', 'maxRestartAttempts'], {
+      maxRestartAttempts: t('Used when automatic restart is on.'),
     }));
 }
 
 async function connectorSettings(data) {
   const { cloudflared: version = {} } = await api('/api/updates');
-  const pathLabel = data.capabilities?.connectorPath ?? (data.capabilities ? 'Executable unavailable' : 'Not checked yet');
-  return settingsGroup('cloudflared', '<div class="kv"><span>Executable</span><code id="settings-connector-path">'+esc(pathLabel)+'</code>'
-    +'<span>Installed version</span><b>'+esc(version.current || 'Not checked yet')+'</b>'
-    +'<span>Latest release</span><b>'+esc(version.latest || 'Unknown')+'</b></div>'
-    +(version.available ? '<p class="hint">Update cloudflared with <code>'+esc(version.hint)+'</code>.</p>' : '')
-    +'<div class="row-actions settings-actions"><button class="btn secondary sm" data-update="check">Check cloudflared version</button></div>')
-    +settingsGroup('Next tunnel start', settingsFields(data, ['cloudflaredPath', 'protocol', 'noAutoupdate', 'logLevel']));
+  const pathLabel = data.capabilities?.connectorPath ?? (data.capabilities ? t('Executable unavailable') : t('Not checked yet'));
+  return settingsGroup('cloudflared', '<div class="kv"><span>'+t('Executable')+'</span><code id="settings-connector-path">'+esc(pathLabel)+'</code>'
+    +'<span>'+t('Installed version')+'</span><b>'+esc(version.current || t('Not checked yet'))+'</b>'
+    +'<span>'+t('Latest release')+'</span><b>'+esc(version.latest || t('Unknown'))+'</b></div>'
+    +(version.available ? '<p class="hint">'+t('Update cloudflared with <code>{command}</code>.', { command: esc(version.hint) })+'</p>' : '')
+    +'<div class="row-actions settings-actions"><button class="btn secondary sm" data-update="check">'+t('Check cloudflared version')+'</button></div>')
+    +settingsGroup(t('Next tunnel start'), settingsFields(data, ['cloudflaredPath', 'protocol', 'noAutoupdate', 'logLevel']));
 }
 
 async function updateSettingsPanel(data) {
   const state = await api('/api/updates');
-  let release = '<div class="kv"><span>Installed</span><b>'+esc(state.current || 'Unknown')+'</b>'
-    +'<span>Latest release</span><b>'+esc(state.latest || 'Unknown')+'</b>'
-    +'<span>Last check</span><b>'+esc(state.checkedAt ? new Date(state.checkedAt).toLocaleString() : 'Never')+'</b></div>';
+  let release = '<div class="kv"><span>'+t('Installed')+'</span><b>'+esc(state.current || t('Unknown'))+'</b>'
+    +'<span>'+t('Latest release')+'</span><b>'+esc(state.latest || t('Unknown'))+'</b>'
+    +'<span>'+t('Last check')+'</span><b>'+esc(state.checkedAt ? new Date(state.checkedAt).toLocaleString() : t('Never'))+'</b></div>';
   if (state.error) release += '<p class="hint">'+esc(state.error)+'</p>';
   const canInstall = boot.daemon && state.installKind === 'global';
-  release += '<div class="row-actions settings-actions"><button class="btn secondary sm" data-update="check">Check now</button>'
+  release += '<div class="row-actions settings-actions"><button class="btn secondary sm" data-update="check">'+t('Check now')+'</button>'
     +(state.available && canInstall
-      ? '<button class="btn primary sm" data-update="install"'+(state.installing ? ' disabled' : '')+'>Install '+esc(state.latest)+' and restart</button>' : '')+'</div>';
+      ? '<button class="btn primary sm" data-update="install"'+(state.installing ? ' disabled' : '')+'>'+t('Install {version} and restart', { version: esc(state.latest) })+'</button>' : '')+'</div>';
   if (state.available && !canInstall && state.installCommand) {
-    release += '<p class="hint">Update from the terminal with <code>'+esc(state.installCommand)+'</code>.</p>';
+    release += '<p class="hint">'+t('Update from the terminal with <code>{command}</code>.', { command: esc(state.installCommand) })+'</p>';
   }
   return settingsGroup('Cloudflare Tool Kit', release)
-    +(boot.daemon ? settingsGroup('Automatic updates', settingsFields(data, [
+    +(boot.daemon ? settingsGroup(t('Automatic updates'), settingsFields(data, [
       'checkForUpdates', 'updateCheckIntervalHours', ...(canInstall ? ['autoInstallUpdates'] : []),
-    ])+(state.installKind === 'local' ? '<p class="hint">Automatic installation is available for global npm installs.</p>' : '')) : '');
+    ])+(state.installKind === 'local' ? '<p class="hint">'+t('Automatic installation is available for global npm installs.')+'</p>' : '')) : '');
 }
 
 async function renderSettings() {
@@ -153,7 +160,7 @@ async function renderSettings() {
       +'" aria-controls="settings-body" tabindex="'+(id === tab ? '0' : '-1')+'" aria-selected="'+(id === tab)+'" data-settings-tab="'+id+'">'+label+'</button>').join('');
   const body = q('#settings-body');
   body.setAttribute?.('aria-labelledby', 'settings-tab-'+tab);
-  body.innerHTML = '<p class="hint" role="status">Loading settings…</p>';
+  body.innerHTML = '<p class="hint" role="status">'+t('Loading settings…')+'</p>';
   try {
     let html;
     if (tab === 'accounts') html = await accountsHtml();
@@ -164,8 +171,8 @@ async function renderSettings() {
       if (tab === 'cloudflared') html = await connectorSettings(data);
       if (tab === 'updates') html = await updateSettingsPanel(data);
       if (tab === 'notifications') html = desktopAvailable(data)
-        ? settingsGroup('Desktop notifications', settingsFields(data, ['notifyOnDisconnect', 'notifyOnQuickUrl', 'notifyOnTrafficProblems', 'trafficAlertErrorRate'])
-          +'<p class="hint">The tray app must be running and allowed to show system notifications.</p>')
+        ? settingsGroup(t('Desktop notifications'), settingsFields(data, ['notifyOnDisconnect', 'notifyOnQuickUrl', 'notifyOnTrafficProblems', 'trafficAlertErrorRate'])
+          +'<p class="hint">'+t('The tray app must be running and allowed to show system notifications.')+'</p>')
         : installDesktopHint;
     }
     if (request === settingsRender) {
@@ -174,66 +181,68 @@ async function renderSettings() {
     }
   } catch (error) {
     if (request === settingsRender) body.innerHTML = '<div class="notice danger" role="alert">'+esc(error.message)
-      +' <button class="btn secondary sm" data-settings-tab="'+tab+'">Try again</button></div>';
+      +' <button class="btn secondary sm" data-settings-tab="'+tab+'">'+t('Try again')+'</button></div>';
   }
 }
 
 function accountBadge(account) {
-  if (account.certMissing) return '<span class="badge danger">Certificate missing</span>';
-  if (account.status === 'ok') return '<span class="badge success">Verified</span>';
-  if (account.status === 'auth-failed') return '<span class="badge danger">Sign-in expired</span>';
-  if (account.status === 'error') return '<span class="badge warning">Check failed</span>';
-  return '<span class="badge">Not verified</span>';
+  if (account.certMissing) return '<span class="badge danger">'+t('Certificate missing')+'</span>';
+  if (account.status === 'ok') return '<span class="badge success">'+t('Verified')+'</span>';
+  if (account.status === 'auth-failed') return '<span class="badge danger">'+t('Sign-in expired')+'</span>';
+  if (account.status === 'error') return '<span class="badge warning">'+t('Check failed')+'</span>';
+  return '<span class="badge">'+t('Not verified')+'</span>';
 }
 
 function accountButtons(account) {
   const id = ' data-id="'+esc(account.id)+'"';
   const inUse = account.tunnelCount > 0;
-  return '<div class="row-actions"><button class="btn secondary sm" data-account="verify"'+id+(account.certMissing ? ' disabled' : '')+'>Verify</button>'
-    +'<button class="btn ghost sm" data-account="rename"'+id+'>Rename</button>'
-    +'<button class="btn ghost sm" data-account="relogin"'+id+'>Sign in again</button>'
-    +(account.accessReady ? '<button class="btn ghost sm" data-account="clients"'+id+'>Service tokens</button>' : '')
-    +(account.alerts ? '<button class="btn ghost sm" data-account="alerts-check"'+id+'>Check alerts</button><button class="btn ghost sm" data-account="alerts-off"'+id+'>Turn off alerts</button>' : '')
-    +'<button class="btn danger sm" data-account="remove"'+id+(inUse ? ' disabled title="This account is used by a saved project"' : '')+'>Remove</button></div>';
+  return '<div class="row-actions"><button class="btn secondary sm" data-account="verify"'+id+(account.certMissing ? ' disabled' : '')+'>'+t('Verify')+'</button>'
+    +'<button class="btn ghost sm" data-account="rename"'+id+'>'+t('Rename')+'</button>'
+    +'<button class="btn ghost sm" data-account="relogin"'+id+'>'+t('Sign in again')+'</button>'
+    +(account.accessReady ? '<button class="btn ghost sm" data-account="clients"'+id+'>'+t('Service tokens')+'</button>' : '')
+    +(account.alerts ? '<button class="btn ghost sm" data-account="alerts-check"'+id+'>'+t('Check alerts')+'</button><button class="btn ghost sm" data-account="alerts-off"'+id+'>'+t('Turn off alerts')+'</button>' : '')
+    +'<button class="btn danger sm" data-account="remove"'+id+(inUse ? ' disabled title="'+esc(t('This account is used by a saved project'))+'"' : '')+'>'+t('Remove')+'</button></div>';
 }
 
 /** The API token itself is set only from the terminal, so it never passes through this page. */
 function accessHint(account) {
   return account.accessReady
-    ? '<p class="hint">Cloudflare Access: API token saved. Protect a custom domain from its Edit panel.</p>'
-    : '<p class="hint">Cloudflare Access: no API token. Run <code>cftk account token set '+esc(account.id)+'</code> to protect custom domains.</p>';
+    ? '<p class="hint">'+t('Cloudflare Access: API token saved. Protect a custom domain from its Edit panel.')+'</p>'
+    : '<p class="hint">'+t('Cloudflare Access: no API token. Run <code>cftk account token set {id}</code> to protect custom domains.', { id: esc(account.id) })+'</p>';
 }
 
 /** Alerts are set up from the terminal because the Telegram bot token is part of the webhook URL. */
 function alertsHint(account) {
   const chat = account.alerts ? String(account.alerts.chatId) : '';
   return account.alerts
-    ? '<p class="hint">Tunnel health alerts: on, sent by Cloudflare to Telegram chat '+esc(chat.startsWith('@') || chat.length <= 4 ? chat : '…'+chat.slice(-4))+'.</p>'
-    : '<p class="hint">Tunnel health alerts: off. Run <code>cftk alerts telegram --account '+esc(account.id)+'</code> to get Healthy/Down changes in Telegram, even when this computer is off.</p>';
+    ? '<p class="hint">'+t('Tunnel health alerts: on, sent by Cloudflare to Telegram chat {chat}.', { chat: esc(chat.startsWith('@') || chat.length <= 4 ? chat : '…'+chat.slice(-4)) })+'</p>'
+    : '<p class="hint">'+t('Tunnel health alerts: off. Run <code>cftk alerts telegram --account {id}</code> to get Healthy/Down changes in Telegram, even when this computer is off.', { id: esc(account.id) })+'</p>';
 }
 
 async function checkAlerts(id, card) {
   card.querySelector('.alerts-check')?.remove();
-  const box = document.createElement('p'); box.className = 'hint alerts-check'; box.textContent = 'Checking Cloudflare…'; card.append(box);
+  const box = document.createElement('p'); box.className = 'hint alerts-check'; box.textContent = t('Checking Cloudflare…'); card.append(box);
   try {
     const s = await api('/api/accounts/'+encodeURIComponent(id)+'/alerts');
-    box.textContent = s.remoteError ? 'Could not check Cloudflare: '+s.remoteError
-      : s.remote && !s.remote.policyFound ? 'Cloudflare no longer has this alert. Run cftk alerts telegram again.'
-      : 'Cloudflare has the alert. Last delivered: '+(s.remote?.lastSuccess || 'not yet')+(s.remote?.lastFailure ? '. Last failure: '+s.remote.lastFailure : '')+'.';
+    const delivered = s.remote?.lastSuccess || t('not yet');
+    box.textContent = s.remoteError ? t('Could not check Cloudflare: {error}', { error: s.remoteError })
+      : s.remote && !s.remote.policyFound ? t('Cloudflare no longer has this alert. Run cftk alerts telegram again.')
+      : s.remote?.lastFailure ? t('Cloudflare has the alert. Last delivered: {delivered}. Last failure: {failure}.', { delivered, failure: s.remote.lastFailure })
+      : t('Cloudflare has the alert. Last delivered: {delivered}.', { delivered });
   } catch (error) { box.textContent = error.message; }
 }
 
 async function showAccessClients(id, card) {
   card.querySelector('.access-clients')?.remove();
-  const box = document.createElement('div'); box.className = 'access-clients'; box.innerHTML = '<p class="hint"><span class="spinner" aria-hidden="true"></span>Loading service tokens…</p>';
+  const box = document.createElement('div'); box.className = 'access-clients'; box.innerHTML = '<p class="hint"><span class="spinner" aria-hidden="true"></span>'+t('Loading service tokens…')+'</p>';
   card.append(box);
   try {
     const { clients } = await api('/api/accounts/'+encodeURIComponent(id)+'/access-clients');
     box.innerHTML = (clients.length ? clients.map(c => '<div class="row-actions"><span><b>'+esc(c.name)+'</b><br><span class="hint">'+esc(c.id)
-      +(c.expiresAt ? ' · expires '+esc(String(c.expiresAt).slice(0, 10)) : '')+(c.projects.length ? ' · used by '+c.projects.length+' project(s)' : '')+'</span></span>'
-      +'<button class="btn danger sm" data-account="revoke-client" data-id="'+esc(id)+'" data-client="'+esc(c.id)+'">Revoke</button></div>').join('')
-      : '<p class="hint">No service tokens yet.</p>')
-      +'<p class="hint">Create or rotate tokens with <code>cftk access token create NAME</code>; the secret is shown once in the terminal.</p>';
+      +(c.expiresAt ? ' · '+t('expires {date}', { date: esc(String(c.expiresAt).slice(0, 10)) }) : '')+(c.projects.length ? ' · '+t('used by {n} project(s)', { n: c.projects.length }) : '')+'</span></span>'
+      +'<button class="btn danger sm" data-account="revoke-client" data-id="'+esc(id)+'" data-client="'+esc(c.id)+'">'+t('Revoke')+'</button></div>').join('')
+      : '<p class="hint">'+t('No service tokens yet.')+'</p>')
+      +'<p class="hint">'+t('Create or rotate tokens with <code>cftk access token create NAME</code>; the secret is shown once in the terminal.')+'</p>';
   } catch (error) { box.innerHTML = '<p class="hint">'+esc(error.message)+'</p>'; }
 }
 
@@ -243,23 +252,23 @@ async function accountsHtml() {
   ]);
   accountsCache = data;
   const selected = data.defaultAccountId || '';
-  const accountOptionsHtml = '<option value=""'+(selected ? '' : ' selected')+'>System login</option>'
+  const accountOptionsHtml = '<option value=""'+(selected ? '' : ' selected')+'>'+t('System login')+'</option>'
     +data.accounts.map(account => '<option value="'+esc(account.id)+'"'+(account.id === selected ? ' selected' : '')
-      +(account.certMissing ? ' disabled' : '')+'>'+esc(account.label)+(account.certMissing ? ' (certificate missing)' : '')+'</option>').join('');
-  const select = '<select aria-label="Default account" data-setting="defaultAccountId" data-saved="'+esc(selected)+'">'+accountOptionsHtml+'</select>';
+      +(account.certMissing ? ' disabled' : '')+'>'+(account.certMissing ? t('{label} (certificate missing)', { label: esc(account.label) }) : esc(account.label))+'</option>').join('');
+  const select = '<select aria-label="'+esc(t('Default account'))+'" data-setting="defaultAccountId" data-saved="'+esc(selected)+'">'+accountOptionsHtml+'</select>';
   const accounts = data.accounts.map(account => '<div class="account"><div class="account-top"><b>'+esc(account.label)
-    +'</b>'+accountBadge(account)+'</div><p class="hint">'+esc(account.tunnelCount)+' saved project(s) use this account.</p>'
+    +'</b>'+accountBadge(account)+'</div><p class="hint">'+t('{n} saved project(s) use this account.', { n: esc(account.tunnelCount) })+'</p>'
     +accessHint(account)+alertsHint(account)+accountButtons(account)+'</div>').join('');
   const fresh = discovery.candidates.filter(candidate => !candidate.alreadyImported && !candidate.duplicateOf);
   let importPanel = '';
-  if (discovery.error) importPanel = settingsGroup('Import certificates', '<p class="hint">'+esc(discovery.error)+'</p>');
-  if (fresh.length) importPanel = settingsGroup('Import certificates', '<p class="hint">Copy existing certificates into the app.</p><div class="row-actions">'
-    +fresh.map(candidate => '<button class="btn secondary sm" data-import="'+esc(candidate.candidateId)+'">Import '+esc(candidate.fileName)+'</button>').join('')
-    +(fresh.length > 1 ? '<button class="btn secondary sm" data-import-all>Import all</button>' : '')+'</div>');
+  if (discovery.error) importPanel = settingsGroup(t('Import certificates'), '<p class="hint">'+esc(discovery.error)+'</p>');
+  if (fresh.length) importPanel = settingsGroup(t('Import certificates'), '<p class="hint">'+t('Copy existing certificates into the app.')+'</p><div class="row-actions">'
+    +fresh.map(candidate => '<button class="btn secondary sm" data-import="'+esc(candidate.candidateId)+'">'+t('Import {file}', { file: esc(candidate.fileName) })+'</button>').join('')
+    +(fresh.length > 1 ? '<button class="btn secondary sm" data-import-all>'+t('Import all')+'</button>' : '')+'</div>');
 
-  return settingsGroup('Cloudflare accounts', settingRow('Default for new custom domains', 'Each saved project keeps its assigned account.', select)
-    +(accounts || '<p class="hint">No accounts are connected. Quick Tunnels can run without an account.</p>')
-    +'<div id="login-box"></div><div class="row-actions settings-actions"><button class="btn primary" data-account="add">'+icon('plus')+'Add Cloudflare account</button></div>')
+  return settingsGroup(t('Cloudflare accounts'), settingRow(t('Default for new custom domains'), t('Each saved project keeps its assigned account.'), select)
+    +(accounts || '<p class="hint">'+t('No accounts are connected. Quick Tunnels can run without an account.')+'</p>')
+    +'<div id="login-box"></div><div class="row-actions settings-actions"><button class="btn primary" data-account="add">'+icon('plus')+t('Add Cloudflare account')+'</button></div>')
     +importPanel;
 }
 
@@ -269,13 +278,13 @@ function displayAccountLogin() {
   if (!box || !accountLogin) return;
   const job = accountLogin;
   box.innerHTML = '<div class="login-box">'+(job.state === 'running'
-    ? '<b><span class="spinner" aria-hidden="true"></span>Waiting for Cloudflare sign-in…</b>'
-      +(job.loginUrl ? '<a href="'+esc(job.loginUrl)+'" target="_blank" rel="noreferrer">Open the Cloudflare sign-in page</a>' : '<span>Finish authorizing in your browser.</span>')
-    : '<b>Sign-in failed</b><span>'+esc(job.error?.summary || 'Try signing in again.')+'</span>')+'</div>';
+    ? '<b><span class="spinner" aria-hidden="true"></span>'+t('Waiting for Cloudflare sign-in…')+'</b>'
+      +(job.loginUrl ? '<a href="'+esc(job.loginUrl)+'" target="_blank" rel="noreferrer">'+t('Open the Cloudflare sign-in page')+'</a>' : '<span>'+t('Finish authorizing in your browser.')+'</span>')
+    : '<b>'+t('Sign-in failed')+'</b><span>'+esc(job.error?.summary || t('Try signing in again.'))+'</span>')+'</div>';
 }
 
 async function startLogin(payload) {
-  if (startingAccountLogin || accountLogin?.state === 'running') throw new Error('A Cloudflare sign-in is already in progress.');
+  if (startingAccountLogin || accountLogin?.state === 'running') throw new Error(t('A Cloudflare sign-in is already in progress.'));
   startingAccountLogin = true;
   try {
     accountLogin = await api('/api/accounts/login', { method: 'POST', body: JSON.stringify(payload) });
@@ -291,7 +300,7 @@ async function pollAccountLogin() {
     if (accountLogin.state === 'succeeded') {
       accountLogin = null;
       accountsCache = null;
-      toast('Cloudflare account connected');
+      toast(t('Cloudflare account connected'));
       if (settingsTab === 'accounts' && q('#settings').classList.contains('open')) await renderSettings();
       return;
     }
@@ -305,9 +314,9 @@ async function pollAccountLogin() {
 async function accountAction(action, id, button) {
   if (action === 'add') {
     if (accountLogin?.state === 'running') { displayAccountLogin(); return; }
-    q('#login-box').innerHTML = '<div class="login-box"><label for="new-account-label">Account name</label>'
-      +'<input id="new-account-label" maxlength="60" placeholder="Work or personal">'
-      +'<div class="row-actions"><button class="btn primary sm" data-account="add-confirm">Sign in with Cloudflare</button></div></div>';
+    q('#login-box').innerHTML = '<div class="login-box"><label for="new-account-label">'+t('Account name')+'</label>'
+      +'<input id="new-account-label" maxlength="60" placeholder="'+esc(t('Work or personal'))+'">'
+      +'<div class="row-actions"><button class="btn primary sm" data-account="add-confirm">'+t('Sign in with Cloudflare')+'</button></div></div>';
     q('#new-account-label').focus();
     return;
   }
@@ -318,7 +327,7 @@ async function accountAction(action, id, button) {
     if (card.querySelector('.rename')) return;
     const row = document.createElement('div');
     row.className = 'row-actions rename';
-    row.innerHTML = '<input maxlength="60" aria-label="New account name"><button class="btn primary sm" data-account="rename-save" data-id="'+esc(id)+'">Save</button>';
+    row.innerHTML = '<input maxlength="60" aria-label="'+esc(t('New account name'))+'"><button class="btn primary sm" data-account="rename-save" data-id="'+esc(id)+'">'+t('Save')+'</button>';
     card.append(row);
     const input = row.querySelector('input');
     input.value = card.querySelector('.account-top b').textContent;
@@ -328,26 +337,26 @@ async function accountAction(action, id, button) {
   if (action === 'clients') return showAccessClients(id, button.closest('.account'));
   if (action === 'alerts-check') return checkAlerts(id, button.closest('.account'));
   if (action === 'alerts-off') {
-    if (!confirm('Remove the tunnel health alert and its Telegram webhook from Cloudflare?')) return;
+    if (!confirm(t('Remove the tunnel health alert and its Telegram webhook from Cloudflare?'))) return;
     await api('/api/accounts/'+encodeURIComponent(id)+'/alerts/off', { method: 'POST', body: '{}' });
-    toast('Tunnel health alerts turned off');
+    toast(t('Tunnel health alerts turned off'));
     if (settingsTab === 'accounts') return renderSettings();
     return;
   }
   if (action === 'revoke-client') {
-    if (!confirm('Revoke this service token? Projects that allow it are updated first, and machines using it lose access.')) return;
+    if (!confirm(t('Revoke this service token? Projects that allow it are updated first, and machines using it lose access.'))) return;
     const result = await api('/api/accounts/'+encodeURIComponent(id)+'/access-clients/revoke', { method: 'POST', body: JSON.stringify({ id: button.dataset.client }) });
-    toast(result.updatedProjects?.length ? 'Service token revoked and removed from '+result.updatedProjects.length+' project(s)' : 'Service token revoked');
+    toast(result.updatedProjects?.length ? t('Service token revoked and removed from {n} project(s)', { n: result.updatedProjects.length }) : t('Service token revoked'));
     return showAccessClients(id, button.closest('.account'));
   }
   const resource = '/api/accounts/'+encodeURIComponent(id)+'/';
-  if (action === 'remove' && !confirm('Remove the local copy of this account certificate?')) return;
+  if (action === 'remove' && !confirm(t('Remove the local copy of this account certificate?'))) return;
   const rename = action === 'rename-save';
   const body = rename ? { label: button.parentElement.querySelector('input').value } : {};
   const result = await api(resource + (rename ? 'rename' : action), { method: 'POST', body: JSON.stringify(body) });
-  if (action === 'verify') toast(result.ok ? 'Account verified' : (result.error?.summary || 'Verification failed'), result.ok ? '' : 'error');
-  if (action === 'remove') toast('Account removed');
-  if (rename) toast('Account renamed');
+  if (action === 'verify') toast(result.ok ? t('Account verified') : (result.error?.summary || t('Verification failed')), result.ok ? '' : 'error');
+  if (action === 'remove') toast(t('Account removed'));
+  if (rename) toast(t('Account renamed'));
   if (settingsTab === 'accounts') await renderSettings();
 }
 
@@ -361,7 +370,7 @@ async function saveSetting(control) {
   const value = control.type === 'checkbox' ? control.checked : control.type === 'number' ? control.valueAsNumber : control.value;
   if (control.type === 'number' && (!Number.isInteger(value) || !control.validity?.valid)) {
     setControlValue(control, saved);
-    toast('Enter a valid number between '+control.min+' and '+control.max+'.', 'error');
+    toast(t('Enter a valid number between {min} and {max}.', { min: control.min, max: control.max }), 'error');
     return;
   }
   control.disabled = true;
@@ -371,21 +380,28 @@ async function saveSetting(control) {
     setControlValue(control, actual);
     control.dataset.saved = String(actual);
     qa('[data-requires-setting="'+key+'"]').forEach(field => { field.disabled = !actual; });
+    if (key === 'language' && String(actual) !== saved) {
+      // Reload so the server renders the page in the new language, and reopen this Settings tab.
+      const next = new URL(location.href);
+      next.searchParams.set('settings', settingsTab);
+      location.replace(next.href);
+      return;
+    }
     if (key === 'defaultAccountId') accountsCache = null;
     if (key === 'cloudflaredPath' && result.capabilities) {
-      setText(q('#settings-connector-path'), result.capabilities.connectorPath || 'Executable unavailable');
+      setText(q('#settings-connector-path'), result.capabilities.connectorPath || t('Executable unavailable'));
     }
     const applyMessage = {
-      uiPort: 'Saved. Restart the background service to use the new port.',
-      trayEnabled: 'Saved. Applies when the background service restarts.',
-      openWindowOnLaunch: 'Saved. Applies the next time the tray starts.',
-      restoreTunnelsOnLaunch: 'Saved. Applies the next time the service starts.',
-      cloudflaredPath: 'Saved. Applies the next time a tunnel starts.',
-      protocol: 'Saved. Applies the next time a tunnel starts.',
-      noAutoupdate: 'Saved. Applies the next time a tunnel starts.',
-      logLevel: 'Saved. Applies the next time a custom-domain tunnel starts.',
+      uiPort: t('Saved. Restart the background service to use the new port.'),
+      trayEnabled: t('Saved. Applies when the background service restarts.'),
+      openWindowOnLaunch: t('Saved. Applies the next time the tray starts.'),
+      restoreTunnelsOnLaunch: t('Saved. Applies the next time the service starts.'),
+      cloudflaredPath: t('Saved. Applies the next time a tunnel starts.'),
+      protocol: t('Saved. Applies the next time a tunnel starts.'),
+      noAutoupdate: t('Saved. Applies the next time a tunnel starts.'),
+      logLevel: t('Saved. Applies the next time a custom-domain tunnel starts.'),
     };
-    toast(applyMessage[key] || 'Settings saved');
+    toast(applyMessage[key] || t('Settings saved'));
   } catch (error) {
     setControlValue(control, saved);
     toast(error.message, 'error');
@@ -397,14 +413,14 @@ async function saveSetting(control) {
 
 async function changeAutostart(control) {
   if (control.dataset.loaded === 'true' && !control.checked
-    && !confirm('Turning off launch at login can stop the running service and disconnect its tunnels. Continue?')) {
+    && !confirm(t('Turning off launch at login can stop the running service and disconnect its tunnels. Continue?'))) {
     setControlValue(control, control.dataset.saved);
     return;
   }
   control.disabled = true;
   try {
     await api('/api/autostart', { method: 'POST', body: JSON.stringify({ enabled: control.checked }) });
-    toast(control.checked ? 'Launch at login turned on' : 'Launch at login turned off');
+    toast(control.checked ? t('Launch at login turned on') : t('Launch at login turned off'));
     await renderSettings();
   } catch (error) {
     setControlValue(control, control.dataset.saved);
@@ -427,7 +443,7 @@ function waitForUpdatedService(previousPid, deadline = Date.now() + 45_000) {
       if (health?.daemon && health.pid !== previousPid) { location.reload(); return; }
     } catch { /* The daemon briefly stops during an update. */ }
     if (Date.now() < deadline) waitForUpdatedService(previousPid, deadline);
-    else toast('The service did not return at this address. Run cftk daemon status to find it.', 'error', 12000);
+    else toast(t('The service did not return at this address. Run cftk daemon status to find it.'), 'error', 12000);
   }, 1000);
 }
 
@@ -455,7 +471,7 @@ async function handleSettingsClick(event) {
           await api('/api/accounts/import', { method: 'POST', body: JSON.stringify({ candidateId: id }) });
           imported++;
         }
-        toast(imported === 1 ? 'Account imported' : imported+' accounts imported');
+        toast(imported === 1 ? t('Account imported') : t('{n} accounts imported', { n: imported }));
       } finally {
         if (imported && selectedTab === settingsTab) await renderSettings();
       }
@@ -464,30 +480,30 @@ async function handleSettingsClick(event) {
     if (item.dataset.update === 'check') {
       const state = await api('/api/updates/check', { method: 'POST', body: '{}' });
       if (selectedTab === 'cloudflared') {
-        if (!state.cloudflared?.latest) toast('Could not check the latest cloudflared release.', 'error');
-        else toast(state.cloudflared.available ? 'A cloudflared update is available' : 'cloudflared version checked');
-      } else toast(state.error || (state.available ? 'An update is available' : 'Version checked'), state.error ? 'error' : '');
+        if (!state.cloudflared?.latest) toast(t('Could not check the latest cloudflared release.'), 'error');
+        else toast(state.cloudflared.available ? t('A cloudflared update is available') : t('cloudflared version checked'));
+      } else toast(state.error || (state.available ? t('An update is available') : t('Version checked')), state.error ? 'error' : '');
       if (selectedTab === settingsTab) await renderSettings();
       return;
     }
     if (item.dataset.update === 'install') {
-      if (!confirm('Install the update and restart the background service? Running tunnels will reconnect.')) return;
+      if (!confirm(t('Install the update and restart the background service? Running tunnels will reconnect.'))) return;
       const before = await api('/api/health');
       await api('/api/updates/install', { method: 'POST', body: '{}' });
-      toast('Update installed. Reconnecting…');
+      toast(t('Update installed. Reconnecting…'));
       waitForUpdatedService(before.pid);
       return;
     }
     if (item.hasAttribute('data-autostart-repair')) {
-      if (item.dataset.loaded === 'true' && !confirm('Repairing the running login item can disconnect its tunnels. Continue?')) return;
+      if (item.dataset.loaded === 'true' && !confirm(t('Repairing the running login item can disconnect its tunnels. Continue?'))) return;
       await api('/api/autostart', { method: 'POST', body: '{"enabled":true}' });
-      toast('Launch at login repaired');
+      toast(t('Launch at login repaired'));
       if (selectedTab === settingsTab) await renderSettings();
       return;
     }
-    if (item.dataset.service === 'shutdown' && confirm('Stop the background service and disconnect its tunnels?')) {
+    if (item.dataset.service === 'shutdown' && confirm(t('Stop the background service and disconnect its tunnels?'))) {
       await api('/api/daemon/shutdown', { method: 'POST', body: '{}' });
-      toast('The background service is stopping.');
+      toast(t('The background service is stopping.'));
     }
   } catch (error) { toast(error.message, 'error'); }
   finally { item.disabled = false; }
