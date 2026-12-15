@@ -18,7 +18,14 @@ async function harness({ existing = [], denyHostname } = {}) {
   const cloudflare = {
     async version() { return { ok: true, value: { version: '2026.8.0' } }; },
     async listTunnels() { return { ok: true, value: tunnels }; },
-    async createTunnel(name) { calls.push(['create', name]); await writeFile(credentials, '{}'); tunnels.push({ uuid: UUID, name, connections: 0 }); return { ok: true, value: { uuid: UUID, credentialsFile: credentials } }; },
+    async createTunnel(name) {
+      calls.push(['create', name]);
+      // The first tunnel keeps the fixed id; later ones (another subdomain) get their own.
+      const created = calls.filter(call => call[0] === 'create').length;
+      const uuid = created === 1 ? UUID : `33333333-3333-4333-8333-${String(created).padStart(12, '0')}`;
+      const file = uuid === UUID ? credentials : path.join(root, `${uuid}.json`);
+      await writeFile(file, '{}'); tunnels.push({ uuid, name, connections: 0 }); return { ok: true, value: { uuid, credentialsFile: file } };
+    },
     async validateIngress() { return { ok: true, value: { valid: true } }; },
     async routeDns(tunnel, hostname) {
       calls.push(['route', tunnel, hostname]);
@@ -103,8 +110,26 @@ test('editing a running hostname keeps the old DNS record when the new route is 
   assert.match(edited.warnings.join(' '), /dev\.example\.com/);
 });
 
+test('two subdomains in one folder share one local port as separate projects', async t => {
+  const h = await harness();
+  t.after(h.cleanup);
+  const run = async input => { const plan = await h.service.prepareNamed(input); return h.service.execute(plan.id, plan.confirmations); };
+  const first = await run(h.input);
+  const second = await run({ ...h.input, displayName: 'Admin', tunnelName: 'admin', hostname: 'admin.example.com' });
+  assert.equal(first.state, 'succeeded'); assert.equal(second.state, 'succeeded');
+  assert.notEqual(first.projectId, second.projectId);
+  const tunnels = [first, second].map(result => h.store.getTunnelForProject(result.projectId));
+  assert.deepEqual(tunnels.map(tunnel => tunnel.hostname), ['dev.example.com', 'admin.example.com']);
+  assert.deepEqual(tunnels.map(tunnel => tunnel.localUrl), ['http://127.0.0.1:8000', 'http://127.0.0.1:8000']);
+  assert.notEqual(tunnels[0].uuid, tunnels[1].uuid);
+  assert.deepEqual(h.service.runningProjectIds().sort(), [first.projectId, second.projectId].sort());
+  // The folder alone no longer names one project.
+  assert.throws(() => h.service.resolveProjectId(h.input.projectPath), /more than one project/);
+  assert.equal(h.service.resolveProjectId('Admin'), second.projectId);
+});
+
 for (const [firstKind, secondKind] of [['named', 'quick'], ['quick', 'named']]) {
-  test(`a new ${secondKind} tunnel cannot overwrite a saved ${firstKind} project`, async t => {
+  test(`a new ${secondKind} tunnel in a folder with a ${firstKind} project becomes its own project`, async t => {
     const h = await harness();
     t.after(h.cleanup);
     const prepare = input => input.kind === 'named' ? h.service.prepareNamed(input) : h.service.prepareQuick(input);
@@ -112,12 +137,13 @@ for (const [firstKind, secondKind] of [['named', 'quick'], ['quick', 'named']]) 
     const first = await h.service.execute(firstPlan.id, firstPlan.confirmations);
     assert.equal(first.state, 'succeeded');
     const saved = h.store.getTunnelForProject(first.projectId);
-    const secondPlan = await prepare({ ...h.input, kind: secondKind, displayName: 'Replacement' });
+    const secondPlan = await prepare({ ...h.input, kind: secondKind, displayName: 'Second' });
     const second = await h.service.execute(secondPlan.id, secondPlan.confirmations);
-    assert.equal(second.error?.code, 'PROJECT_TUNNEL_KIND_CONFLICT');
+    assert.equal(second.state, 'succeeded');
+    assert.notEqual(second.projectId, first.projectId);
     assert.deepEqual(h.store.getTunnelForProject(first.projectId), saved);
     assert.equal(h.store.getProject(first.projectId).displayName, 'Shop');
-    assert.deepEqual(h.service.runningProjectIds(), [first.projectId]);
+    assert.deepEqual(h.service.runningProjectIds().sort(), [first.projectId, second.projectId].sort());
   });
 }
 

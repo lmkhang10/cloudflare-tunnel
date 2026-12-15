@@ -21,11 +21,16 @@ export function openStateDatabase(filename: string): Database.Database {
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)')
         .run(migration.version, new Date().toISOString());
     });
+    // foreign_keys cannot change inside a transaction, so switch it around the migration and check the result.
+    if (migration.foreignKeysOff) db.pragma('foreign_keys = OFF');
     try {
       apply();
+      if (migration.foreignKeysOff && (db.pragma('foreign_key_check') as unknown[]).length) throw new Error(`Migration ${migration.version} left broken references.`);
     } catch (error) {
       db.close();
       throw error;
+    } finally {
+      if (migration.foreignKeysOff && db.open) db.pragma('foreign_keys = ON');
     }
   }
   return db;

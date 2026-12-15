@@ -63,16 +63,13 @@ export class NamedTunnelWorkflow {
     const validation = validateTunnelConfig({ profile: input.profile, operation: 'create', localUrl: input.localUrl, tunnelName: input.tunnelName, hostname: input.hostname, projectRoot: input.projectPath, allowPrivateNetwork: input.origin?.allowPrivateNetwork });
     if (!validation.ok) return { state: 'failed', error: validation.issues[0], issues: validation.issues };
     const projectPath = path.resolve(input.projectPath);
-    const saved = this.store.listProjects().find(project => project.path === projectPath);
-    if (saved) {
-      const tunnel = this.store.getTunnelForProject(saved.id);
-      if (tunnel?.kind === 'quick') {
-        const error = { code: 'PROJECT_TUNNEL_KIND_CONFLICT', reason: 'This folder already has a saved Quick Tunnel project.', fix: 'Choose a different project folder or manage the existing project.' };
-        return { state: 'failed', projectId: saved.id, error };
-      }
-      if (this.connectorIsActive(tunnel?.uuid)) return { state: 'failed', projectId: saved.id, error: activeConnectorError };
-    }
-    const project = this.store.saveProject({ displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile });
+    // One folder can serve several subdomains (for example nginx on one port), so reuse only the project for this hostname.
+    const saved = this.store.listProjects().filter(project => project.path === projectPath).find(project => {
+      const tunnel = this.store.getTunnelForProject(project.id);
+      return tunnel?.kind === 'named' && (tunnel.hostname === input.hostname || tunnel.name === input.tunnelName);
+    });
+    if (saved && this.connectorIsActive(this.store.getTunnelForProject(saved.id)?.uuid)) return { state: 'failed', projectId: saved.id, error: activeConnectorError };
+    const project = this.store.saveProject({ id: saved?.id, displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile });
     return this.execute(project.id, input);
   }
 

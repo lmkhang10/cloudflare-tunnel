@@ -128,7 +128,9 @@ export class TunnelKitService {
     const exact = projects.find(project => project.id === value); if (exact) return exact.id;
     // Workflows save path.resolve() and relink saves realpath(), so compare both spellings of the folder.
     const folders = new Set([path.resolve(value)]); try { folders.add(realpathSync(path.resolve(value))); } catch {}
-    const byPath = projects.find(project => folders.has(project.path) || (() => { try { return folders.has(realpathSync(project.path)); } catch { return false; } })()); if (byPath) return byPath.id;
+    const byPath = projects.filter(project => folders.has(project.path) || (() => { try { return folders.has(realpathSync(project.path)); } catch { return false; } })());
+    if (byPath.length === 1) return byPath[0].id;
+    if (byPath.length > 1) throw new Error(`The folder "${value}" has more than one project. Use the id or name from \`cftk list\`.`);
     const byName = projects.filter(project => project.displayName.toLowerCase() === value.toLowerCase()); if (byName.length === 1) return byName[0].id;
     const byPrefix = value.length >= 4 ? projects.filter(project => project.id.startsWith(value)) : [];
     if (byPrefix.length === 1) return byPrefix[0].id;
@@ -335,8 +337,6 @@ export class TunnelKitService {
     let resolved: string;
     try { resolved = realpathSync(nextPath); } catch { throw new Error('The new project path must be an existing project directory.'); }
     if (!statSync(resolved).isDirectory()) throw new Error('The new project path must be an existing project directory.');
-    const duplicate = this.store.listProjects().find((project: any) => project.path === resolved && project.id !== projectId);
-    if (duplicate) throw new Error('Another local project already uses this folder.');
     this.store.relinkProject(projectId, resolved);
   }
   /**

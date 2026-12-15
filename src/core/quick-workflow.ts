@@ -60,13 +60,10 @@ export class QuickTunnelWorkflow {
     const validation = validateTunnelConfig({ profile: input.profile, operation: 'quick', localUrl: input.localUrl, projectRoot: input.projectPath, allowPrivateNetwork: input.origin?.allowPrivateNetwork });
     if (!validation.ok) return { state: 'failed', error: validation.issues[0], issues: validation.issues };
     const projectPath = path.resolve(input.projectPath);
-    const saved = this.store.listProjects().find(project => project.path === projectPath);
-    if (saved && this.store.getTunnelForProject(saved.id)?.kind === 'named') {
-      const error = { code: 'PROJECT_TUNNEL_KIND_CONFLICT', reason: 'This folder already has a saved custom-domain project.', fix: 'Choose a different project folder or manage the existing project.' };
-      return { state: 'failed', projectId: saved.id, error };
-    }
+    // A folder may also hold custom-domain projects; reuse only its Quick Tunnel project.
+    const saved = this.store.listProjects().find(project => project.path === projectPath && this.store.getTunnelForProject(project.id)?.kind === 'quick');
     if (saved && this.connectorIsActive(`quick:${saved.id}`)) return { state: 'failed', projectId: saved.id, error: activeConnectorError };
-    const project = this.store.saveProject({ displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile });
+    const project = this.store.saveProject({ id: saved?.id, displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile });
     this.store.saveTunnel({ projectId: project.id, kind: 'quick', localUrl: input.localUrl, origin: input.origin, allowedEmails: input.allowedEmails });
     const run = this.store.createWorkflow({ projectId: project.id, kind: 'quick' });
     const runner = new WorkflowRunner(this.store, run.id);

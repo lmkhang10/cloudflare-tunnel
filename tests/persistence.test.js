@@ -37,7 +37,7 @@ test('applies the initial migration only once across reopen', async () => {
   openStateDatabase(filename).close();
   const reopened = openStateDatabase(filename);
   const rows = reopened.prepare('SELECT version FROM schema_migrations').all();
-  assert.deepEqual(rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }]);
+  assert.deepEqual(rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }]);
   reopened.close();
   await rm(root, { recursive: true, force: true });
 });
@@ -59,5 +59,28 @@ test('upgrades a version 1 database with a backup and keeps existing projects', 
   store.saveSettings({ trayEnabled: false });
   assert.deepEqual(store.getSettings(), { trayEnabled: false });
   await access(`${filename}.pre-migration-backup`);
+  db.close(); await rm(root, { recursive: true, force: true });
+});
+
+test('version 9 lets one folder hold several projects and keeps their tunnels', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'cf-kit-v9-'));
+  const filename = path.join(root, 'state.db');
+  const legacy = new Database(filename);
+  legacy.pragma('foreign_keys = ON');
+  legacy.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
+  for (const migration of migrations.filter(item => item.version < 9)) { legacy.exec(migration.sql); legacy.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(migration.version, 'x'); }
+  legacy.prepare("INSERT INTO projects(id, display_name, path, profile, created_at, updated_at, auto_start) VALUES ('p1', 'Old', '/work/site', 'custom', 'x', 'x', 1)").run();
+  legacy.prepare("INSERT INTO tunnels(id, project_id, kind, hostname, created_at, updated_at) VALUES ('t1', 'p1', 'named', 'a.example.com', 'x', 'x')").run();
+  legacy.close();
+  const db = openStateDatabase(filename);
+  const store = new StateStore(db);
+  assert.equal(store.getProject('p1').autoStart, true);
+  assert.equal(store.getTunnelForProject('p1').hostname, 'a.example.com');
+  const second = store.saveProject({ displayName: 'Admin', path: '/work/site', profile: 'custom' });
+  assert.notEqual(second.id, 'p1');
+  assert.equal(store.listProjects().filter(project => project.path === '/work/site').length, 2);
+  // Cascades still work after the rebuild.
+  db.prepare("DELETE FROM projects WHERE id='p1'").run();
+  assert.equal(store.getTunnelForProject('p1'), undefined);
   db.close(); await rm(root, { recursive: true, force: true });
 });

@@ -1,4 +1,5 @@
-export interface Migration { version: number; sql: string; }
+/** foreignKeysOff: the migration rebuilds a parent table, so cascades must not fire while the old table is dropped. */
+export interface Migration { version: number; sql: string; foreignKeysOff?: boolean; }
 
 export const migrations: Migration[] = [{
   version: 1,
@@ -131,5 +132,26 @@ export const migrations: Migration[] = [{
   version: 8,
   sql: `
     ALTER TABLE tunnels ADD COLUMN waf_json TEXT;
+  `,
+}, {
+  // Several subdomains can share one folder and one local port (nginx picks the site by Host header),
+  // so a folder no longer limits a project to one tunnel.
+  version: 9,
+  foreignKeysOff: true,
+  sql: `
+    CREATE TABLE projects_next (
+      id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      path TEXT NOT NULL,
+      profile TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      auto_start INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO projects_next(id, display_name, path, profile, created_at, updated_at, auto_start)
+      SELECT id, display_name, path, profile, created_at, updated_at, auto_start FROM projects;
+    DROP TABLE projects;
+    ALTER TABLE projects_next RENAME TO projects;
+    CREATE INDEX projects_path ON projects(path);
   `,
 }];

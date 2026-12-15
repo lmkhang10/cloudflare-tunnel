@@ -50,16 +50,12 @@ function accountRow(row: any): SavedAccount { const alerts = parseJson<AccountAl
 export class StateStore {
   constructor(private readonly db: Database.Database) {}
 
-  saveProject(input: { displayName: string; path: string; profile: Profile }): SavedProject {
-    const existing = this.db.prepare('SELECT id, created_at FROM projects WHERE path = ?').get(input.path) as { id: string; created_at: string } | undefined;
+  /** Inserts a project, or updates the one named by id. A folder can hold several projects, one per tunnel. */
+  saveProject(input: { id?: string; displayName: string; path: string; profile: Profile }): SavedProject {
     const now = new Date().toISOString();
-    const id = existing?.id ?? crypto.randomUUID();
-    const createdAt = existing?.created_at ?? now;
-    this.db.prepare(`
-      INSERT INTO projects(id, display_name, path, profile, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(path) DO UPDATE SET display_name=excluded.display_name, profile=excluded.profile, updated_at=excluded.updated_at
-    `).run(id, input.displayName, input.path, input.profile, createdAt, now);
+    if (input.id && this.db.prepare('UPDATE projects SET display_name=?, path=?, profile=?, updated_at=? WHERE id=?').run(input.displayName, input.path, input.profile, now, input.id).changes) return this.getProject(input.id);
+    const id = input.id ?? crypto.randomUUID();
+    this.db.prepare('INSERT INTO projects(id, display_name, path, profile, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, input.displayName, input.path, input.profile, now, now);
     return this.getProject(id);
   }
 
