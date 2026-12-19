@@ -1,6 +1,18 @@
 import type { Messages } from '../index.js';
 
 export const ja: Messages = {
+  "Folder": "フォルダー",
+  "Tags": "タグ",
+  "Ungrouped": "未分類",
+  "Search by name or hostname": "名前またはホスト名で検索",
+  "Filter by tag": "タグで絞り込む",
+  "Start folder": "フォルダー内を起動",
+  "Stop folder": "フォルダー内を停止",
+  "{live}/{total} running": "{live}/{total} 件実行中",
+  "Separate tags with commas.": "タグはカンマで区切ってください。",
+  "No matching tunnels": "該当するトンネルがありません",
+  "Each tag must be at most 32 characters.": "各タグは最大32文字です。",
+  "A project can have at most 10 tags.": "プロジェクトごとに最大10個のタグを設定できます。",
   "(Edit to turn on)": "（編集して有効化）",
   "(default)": "（デフォルト）",
   "({n} by cftk)": "（cftk による {n} 件）",

@@ -37,7 +37,9 @@ const input = root => ({ projectPath: path.join(root, 'shop'), displayName: 'Sho
 
 test('stops at authentication instead of replacing the Cloudflare login silently', async () => {
   const h = await harness({ requireLogin: true });
-  const result = await h.workflow.run(input(h.root));
+  const result = await h.workflow.run({ ...input(h.root), folder: 'Commerce', tags: ['Work'] });
+  assert.equal(h.store.getProject(result.projectId).folder, 'Commerce');
+  assert.deepEqual(h.store.getProject(result.projectId).tags, ['Work']);
   assert.equal(result.state, 'failed');
   assert.equal(result.error.code, 'AUTH_STALE');
   assert.equal(h.counts().loginCalls, 0);

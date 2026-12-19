@@ -357,6 +357,8 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 
 ## Commands
 
+Set an optional folder and tags in the dashboard’s **Edit** form or when creating a tunnel. Folders appear as collapsible groups in the dashboard and as submenus in the tray, with Start and Stop controls for each group. Dashboard search matches a project name or hostname. Selecting multiple tag chips shows projects with every selected tag. Each project can have one folder and up to 10 tags. Tags are matched case-insensitively and can contain up to 32 characters each.
+
 | Command | What it does |
 |---|---|
 | `cftk` | Choose the app, the browser dashboard, or the terminal wizard |
@@ -364,7 +366,10 @@ Setup first sends a test through the exact URL Cloudflare will use and creates n
 | `cftk tray` | Start the menu bar app |
 | `cftk daemon start\|stop\|restart\|status` | Manage the background service |
 | `cftk autostart enable\|disable\|status` | Start the service at login (macOS) |
-| `cftk list [--json]` | Saved projects with status and public URL |
+| `cftk list [--folder NAME] [--tag TAG] [--json]` | List saved projects and optionally filter by folder and tag |
+| `cftk folder PROJECT NAME` / `cftk folder PROJECT --clear` | Assign or clear a project’s folder |
+| `cftk tag PROJECT add\|remove TAG...` / `cftk tag PROJECT --clear` | Add, remove or clear a project’s tags |
+| `cftk start\|stop --all [--folder NAME]` | Start or stop all projects, or only those in the named folder. Use `--folder ""` for ungrouped projects |
 | `cftk start\|stop\|restart\|status [PROJECT]` | Control a saved project. `PROJECT` is an id, an id prefix, a name, or a folder; inside a project folder you can leave it out |
 | `cftk url [PROJECT] [--qr]` | Print the public URL, or a QR code to open it on a phone |
 | `cftk logs [PROJECT] [-f]` | Connector log, kept across restarts |

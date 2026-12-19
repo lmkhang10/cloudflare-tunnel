@@ -4,6 +4,7 @@ import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, native
 import path from 'node:path';
 import { findDaemon, type DaemonInfo } from '../daemon/lock.js';
 import { spawnDetached } from '../daemon/client.js';
+import { folderMenuItems } from './folder-menu.js';
 import { trayIconPng } from './icon.js';
 import { logoPath } from './bundle.js';
 import { resolveLocale, translator, type Translate } from '../i18n/index.js';
@@ -132,7 +133,7 @@ function renderMenu(): void {
   const updates = snapshot.updates ?? {};
   const locale = resolveLocale(snapshot.settings?.language, app.getLocale());
   const t = translator(locale);
-  const key = JSON.stringify({ locale, daemon: Boolean(daemon), projects: snapshot.projects.map(p => [p.id, p.displayName, p.status, p.publicUrl, p.autoStart]), auto: snapshot.autostart, update: [updates.available, updates.latest, updates.installing, updates.installKind] });
+  const key = JSON.stringify({ locale, daemon: Boolean(daemon), projects: snapshot.projects.map(p => [p.id, p.displayName, p.status, p.publicUrl, p.autoStart, p.folder]), auto: snapshot.autostart, update: [updates.available, updates.latest, updates.installing, updates.installKind] });
   if (key === lastMenuKey) return;
   lastMenuKey = key;
   tray.setImage(running.length ? icons.running : icons.idle);
@@ -161,10 +162,18 @@ function renderMenu(): void {
       ],
     };
   };
+  const projectItems = folderMenuItems(snapshot.projects, project, {
+    start: t('Start folder'), stop: t('Stop folder'),
+    run: (folder, command) => act(command === 'start' ? t('Start folder') : t('Stop folder'), async () => {
+      const result = await api('POST', `/api/projects/${command}-all`, { folder });
+      const failures = result?.results?.filter((entry: any) => entry.result?.state === 'failed').length;
+      if (failures) throw new Error(failures === 1 ? t('{n} tunnel could not start.', { n: failures }) : t('{n} tunnels could not start.', { n: failures }));
+    }),
+  });
   const template: MenuItemConstructorOptions[] = daemon ? [
     { label: runningLabel, enabled: false },
     { type: 'separator' },
-    ...(snapshot.projects.length ? snapshot.projects.map(project) : [{ label: t('No saved projects yet'), enabled: false }]),
+    ...(snapshot.projects.length ? projectItems : [{ label: t('No saved projects yet'), enabled: false }]),
     { type: 'separator' },
     { label: t('Start all'), enabled: running.length < snapshot.projects.length, click: () => act(t('Start all'), () => api('POST', '/api/projects/start-all')) },
     { label: t('Stop all'), enabled: running.length > 0, click: () => act(t('Stop all'), () => api('POST', '/api/projects/stop-all')) },

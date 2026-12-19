@@ -37,7 +37,7 @@ test('applies the initial migration only once across reopen', async () => {
   openStateDatabase(filename).close();
   const reopened = openStateDatabase(filename);
   const rows = reopened.prepare('SELECT version FROM schema_migrations').all();
-  assert.deepEqual(rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }]);
+  assert.deepEqual(rows, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }, { version: 10 }]);
   reopened.close();
   await rm(root, { recursive: true, force: true });
 });
@@ -83,4 +83,39 @@ test('version 9 lets one folder hold several projects and keeps their tunnels', 
   db.prepare("DELETE FROM projects WHERE id='p1'").run();
   assert.equal(store.getTunnelForProject('p1'), undefined);
   db.close(); await rm(root, { recursive: true, force: true });
+});
+
+test('migrates version 9 projects to optional grouping and round-trips independent changes', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'cf-kit-grouping-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const filename = path.join(root, 'state.db');
+  const legacy = new Database(filename);
+  legacy.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)');
+  for (const migration of migrations.filter(item => item.version <= 9)) {
+    legacy.exec(migration.sql);
+    legacy.prepare('INSERT INTO schema_migrations VALUES (?, ?)').run(migration.version, 'x');
+  }
+  legacy.prepare("INSERT INTO projects VALUES ('old', 'Legacy', '/legacy', 'custom', 'x', 'x', 1)").run();
+  legacy.close();
+
+  const db = openStateDatabase(filename);
+  try {
+    const store = new StateStore(db);
+    assert.equal(store.getProject('old').folder, undefined);
+    assert.deepEqual(store.getProject('old').tags, []);
+    assert.equal(store.getProject('old').autoStart, true);
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name='projects_folder'").get());
+    store.setProjectGrouping('old', { folder: 'Work', tags: ['Shop', 'Test'] });
+    store.setProjectGrouping('old', { tags: ['Shop'] });
+    store.setProjectGrouping('old', { folder: null });
+    assert.throws(() => store.setProjectGrouping('missing', { tags: [] }), /Project not found/);
+  } finally { db.close(); }
+
+  const reopened = openStateDatabase(filename);
+  try {
+    const project = new StateStore(reopened).getProject('old');
+    assert.equal(project.folder, undefined);
+    assert.deepEqual(project.tags, ['Shop']);
+    assert.equal(project.updatedAt, 'x');
+  } finally { reopened.close(); }
 });

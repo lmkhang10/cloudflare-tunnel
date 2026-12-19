@@ -99,3 +99,25 @@ test('serves the logo and favicon from the package assets', async () => {
     assert.equal(existsSync(new URL('../assets/favicon.png', import.meta.url)), true);
   } finally { server.close(); }
 });
+
+test('places folder projects in submenus with folder-scoped actions', async () => {
+  const { folderMenuItems } = await import('../dist/desktop/folder-menu.js');
+  const calls = [];
+  const menu = folderMenuItems([
+    { name: 'Loose', status: 'Stopped' },
+    { name: 'Shop', folder: 'Commerce', status: 'Running' },
+    { name: 'Admin', folder: 'Commerce', status: 'Stopped' },
+  ], item => ({ label: item.name }), {
+    start: 'Start folder', stop: 'Stop folder', run: (...args) => calls.push(args),
+  });
+  assert.deepEqual(menu.map(item => item.label), ['Commerce (1/2)', 'Loose']);
+  const [start, stop, separator, shop, admin] = menu[0].submenu;
+  assert.equal(start.label, 'Start folder');
+  assert.equal(stop.label, 'Stop folder');
+  assert.ok(start.enabled && stop.enabled);
+  assert.equal(separator.type, 'separator');
+  assert.deepEqual([shop.label, admin.label], ['Shop', 'Admin']);
+  start.click();
+  stop.click();
+  assert.deepEqual(calls, [['Commerce', 'start'], ['Commerce', 'stop']]);
+});

@@ -20,7 +20,7 @@ export interface CloudflarePort {
   addRoute?(cidr: string, tunnel: string, options?: { vnet?: string; comment?: string }): Promise<any>; listRoutes?(tunnelId: string): Promise<any>; deleteRoute?(routeId: string): Promise<any>;
 }
 
-type NamedInput = { projectPath: string; displayName?: string; profile: Profile; localUrl: string; tunnelName: string; hostname: string; accountId?: string; origin?: OriginOptions; replaceDns?: boolean; replaceTunnel?: boolean };
+type NamedInput = { projectPath: string; displayName?: string; folder?: string; tags?: string[]; profile: Profile; localUrl: string; tunnelName: string; hostname: string; accountId?: string; origin?: OriginOptions; replaceDns?: boolean; replaceTunnel?: boolean };
 
 /** The application-owned config.yml: one public hostname to the local app, everything else 404. */
 export function namedTunnelConfig(input: { uuid: string; credentialsPath: string; hostname: string; localUrl: string; origin?: OriginOptions }): string {
@@ -69,7 +69,7 @@ export class NamedTunnelWorkflow {
       return tunnel?.kind === 'named' && (tunnel.hostname === input.hostname || tunnel.name === input.tunnelName);
     });
     if (saved && this.connectorIsActive(this.store.getTunnelForProject(saved.id)?.uuid)) return { state: 'failed', projectId: saved.id, error: activeConnectorError };
-    const project = this.store.saveProject({ id: saved?.id, displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile });
+    const project = this.store.saveProject({ id: saved?.id, displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile, folder: input.folder || undefined, tags: input.tags?.length ? input.tags : undefined });
     return this.execute(project.id, input);
   }
 

@@ -1,6 +1,18 @@
 import type { Messages } from '../index.js';
 
 export const ko: Messages = {
+  "Folder": "폴더",
+  "Tags": "태그",
+  "Ungrouped": "그룹 없음",
+  "Search by name or hostname": "이름 또는 호스트 이름으로 검색",
+  "Filter by tag": "태그로 필터링",
+  "Start folder": "폴더 내 터널 시작",
+  "Stop folder": "폴더 내 터널 중지",
+  "{live}/{total} running": "{live}/{total}개 실행 중",
+  "Separate tags with commas.": "태그는 쉼표로 구분하세요.",
+  "No matching tunnels": "일치하는 터널 없음",
+  "Each tag must be at most 32 characters.": "태그는 최대 32자까지 입력할 수 있습니다.",
+  "A project can have at most 10 tags.": "프로젝트마다 태그를 최대 10개 추가할 수 있습니다.",
   "(Edit to turn on)": "(편집하여 켜기)",
   "(default)": "(기본값)",
   "({n} by cftk)": "(cftk에서 {n}개)",

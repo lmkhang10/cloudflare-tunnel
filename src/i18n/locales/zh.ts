@@ -1,6 +1,18 @@
 import type { Messages } from '../index.js';
 
 export const zh: Messages = {
+  "Folder": "文件夹",
+  "Tags": "标签",
+  "Ungrouped": "未分组",
+  "Search by name or hostname": "按名称或主机名搜索",
+  "Filter by tag": "按标签筛选",
+  "Start folder": "启动文件夹内隧道",
+  "Stop folder": "停止文件夹内隧道",
+  "{live}/{total} running": "{live}/{total} 个正在运行",
+  "Separate tags with commas.": "用逗号分隔标签。",
+  "No matching tunnels": "没有匹配的隧道",
+  "Each tag must be at most 32 characters.": "每个标签最多 32 个字符。",
+  "A project can have at most 10 tags.": "每个项目最多可有 10 个标签。",
   "(Edit to turn on)": "（编辑以开启）",
   "(default)": "（默认）",
   "({n} by cftk)": "（{n} 个由 cftk 创建）",

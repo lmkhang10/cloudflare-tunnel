@@ -4,7 +4,7 @@ import { redactValue } from '../core/redact.js';
 import type { Profile, TunnelKind, WorkflowStepState } from '../core/types.js';
 import type { OriginOptions } from '../core/origin-options.js';
 
-export interface SavedProject { id: string; displayName: string; path: string; profile: Profile; autoStart: boolean; createdAt: string; updatedAt: string; }
+export interface SavedProject { id: string; displayName: string; path: string; profile: Profile; autoStart: boolean; folder?: string; tags: string[]; createdAt: string; updatedAt: string; }
 export interface SavedWorkflow { id: string; projectId: string; kind: TunnelKind; state: WorkflowStepState; currentStep?: string; steps: SavedWorkflowStep[]; }
 export interface SavedWorkflowStep { name: string; state: WorkflowStepState; attempts: number; effects: string[]; safeResult: unknown; error?: unknown; }
 export interface SavedSession { id: string; projectId: string; processKey: string; pid?: number; state: string; ephemeralUrl?: string; ephemeralUrlExpired: boolean; startedAt: string; stoppedAt?: string; }
@@ -38,8 +38,10 @@ export interface SavedAccount { id: string; label: string; accountTag?: string; 
 export interface AccountAlerts { channel: 'telegram'; destinationId: string; policyId: string; chatId: string; createdAt: string; }
 
 function safeJson(value: unknown): string { return JSON.stringify(redactValue(value)); }
-const projectColumns = 'id, display_name, path, profile, auto_start, created_at, updated_at';
-function projectRow(row: any): SavedProject { return { id: row.id, displayName: row.display_name, path: row.path, profile: row.profile, autoStart: Boolean(row.auto_start), createdAt: row.created_at, updatedAt: row.updated_at }; }
+const projectColumns = 'id, display_name, path, profile, auto_start, folder, tags_json, created_at, updated_at';
+function projectRow(row: any): SavedProject {
+  const tags = parseJson<string[]>(row.tags_json);
+  return { folder: row.folder ?? undefined, tags: Array.isArray(tags) ? tags : [], id: row.id, displayName: row.display_name, path: row.path, profile: row.profile, autoStart: Boolean(row.auto_start), createdAt: row.created_at, updatedAt: row.updated_at }; }
 function parseJson<T>(value: unknown): T | undefined { if (typeof value !== 'string' || !value) return undefined; try { return JSON.parse(value) as T; } catch { return undefined; } }
 function tunnelRow(row: any): SavedTunnel {
   const origin = parseJson<OriginOptions>(row.origin_json); const allowedEmails = parseJson<string[]>(row.allowed_emails_json); const access = parseJson<TunnelAccess>(row.access_json); const offline = parseJson<TunnelOffline>(row.offline_json); const noCache = parseJson<TunnelNoCache>(row.cache_json); const waf = parseJson<TunnelWaf>(row.waf_json);
@@ -51,11 +53,12 @@ export class StateStore {
   constructor(private readonly db: Database.Database) {}
 
   /** Inserts a project, or updates the one named by id. A folder can hold several projects, one per tunnel. */
-  saveProject(input: { id?: string; displayName: string; path: string; profile: Profile }): SavedProject {
+  saveProject(input: { id?: string; displayName: string; path: string; profile: Profile; folder?: string; tags?: string[] }): SavedProject {
+    const tags = input.tags === undefined ? null : JSON.stringify(input.tags);
     const now = new Date().toISOString();
-    if (input.id && this.db.prepare('UPDATE projects SET display_name=?, path=?, profile=?, updated_at=? WHERE id=?').run(input.displayName, input.path, input.profile, now, input.id).changes) return this.getProject(input.id);
+    if (input.id && this.db.prepare('UPDATE projects SET display_name=?, path=?, profile=?, updated_at=?, folder=COALESCE(?, folder), tags_json=COALESCE(?, tags_json) WHERE id=?').run(input.displayName, input.path, input.profile, now, input.folder ?? null, tags, input.id).changes) return this.getProject(input.id);
     const id = input.id ?? crypto.randomUUID();
-    this.db.prepare('INSERT INTO projects(id, display_name, path, profile, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, input.displayName, input.path, input.profile, now, now);
+    this.db.prepare('INSERT INTO projects(id, display_name, path, profile, created_at, updated_at, folder, tags_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, input.displayName, input.path, input.profile, now, now, input.folder ?? null, tags);
     return this.getProject(id);
   }
 
@@ -82,6 +85,20 @@ export class StateStore {
   setProjectAutoStart(id: string, autoStart: boolean): void {
     const result = this.db.prepare('UPDATE projects SET auto_start=? WHERE id=?').run(autoStart ? 1 : 0, id);
     if (!result.changes) throw new Error(`Project not found: ${id}`);
+  }
+
+  setProjectGrouping(id: string, input: { folder?: string | null; tags?: string[] | ((current: string[]) => string[]) }): void {
+    const { folder, tags } = input;
+    const update = (nextTags?: string[]) => {
+      const result = this.db.prepare(`UPDATE projects SET
+        folder=CASE WHEN ? THEN ? ELSE folder END,
+        tags_json=COALESCE(?, tags_json)
+        WHERE id=?`).run(folder !== undefined ? 1 : 0, folder ?? null, nextTags === undefined ? null : JSON.stringify(nextTags), id);
+      if (!result.changes) throw new Error(`Project not found: ${id}`);
+    };
+    // A CLI tag add or remove must read and write under the same SQLite write lock.
+    if (typeof tags === 'function') this.db.transaction(() => update(tags(this.getProject(id).tags))).immediate();
+    else update(tags);
   }
 
   removeProject(id: string): void {

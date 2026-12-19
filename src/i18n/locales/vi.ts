@@ -1,6 +1,18 @@
 import type { Messages } from '../index.js';
 
 export const vi: Messages = {
+  "Folder": "Nhóm",
+  "Tags": "Nhãn",
+  "Ungrouped": "Chưa vào nhóm",
+  "Search by name or hostname": "Tìm theo tên hoặc hostname",
+  "Filter by tag": "Lọc theo nhãn",
+  "Start folder": "Khởi động nhóm",
+  "Stop folder": "Dừng nhóm",
+  "{live}/{total} running": "{live}/{total} đang chạy",
+  "Separate tags with commas.": "Phân cách các nhãn bằng dấu phẩy.",
+  "No matching tunnels": "Không có tunnel phù hợp",
+  "Each tag must be at most 32 characters.": "Mỗi nhãn được tối đa 32 ký tự.",
+  "A project can have at most 10 tags.": "Mỗi dự án có tối đa 10 nhãn.",
   "(Edit to turn on)": "(Sửa để bật)",
   "(default)": "(mặc định)",
   "({n} by cftk)": "({n} do cftk tạo)",

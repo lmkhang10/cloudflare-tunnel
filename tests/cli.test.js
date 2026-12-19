@@ -74,6 +74,8 @@ test('routes lifecycle and DNS commands to the running background service', asyn
     prepareQuick: async input => { calls.push(['prepare', input.projectPath]); return { id: 'plan', confirmations: [] }; },
     execute: async () => ({ state: 'succeeded' }),
     flushDnsCache: async () => { calls.push(['flush-dns']); return { flushed: true }; },
+    startAll: async filter => { calls.push(['start-all', filter.folder]); return []; },
+    stopAll: async filter => { calls.push(['stop-all', filter.folder]); },
   };
   const server = createServer({ service, sessionToken: 'cli-token', version: 'test', daemon: { pid: process.pid, startedAt: 'now', shutdown: async () => ({}), installUpdate: async () => ({}) } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -93,7 +95,9 @@ test('routes lifecycle and DNS commands to the running background service', asyn
     const quick = await runCli(['quick', '--url', 'http://127.0.0.1:8000', '--path', 'src', '--yes', '--json'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir });
     assert.equal(quick.code, 0, quick.output);
     assert.equal(JSON.parse(quick.output).state, 'succeeded');
-    assert.deepEqual(calls, [['status', 'p1'], ['stop', 'p1'], ['start', 'p1'], ['flush-dns'], ['prepare', path.resolve('src')]]);
+    assert.equal((await runCli(['start', '--all', '--folder', 'Work'], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir })).code, 0);
+    assert.equal((await runCli(['stop', '--all', '--folder', ''], { CLOUDFLARE_TUNNEL_KIT_DATA_DIR: dataDir })).code, 0);
+    assert.deepEqual(calls, [['status', 'p1'], ['stop', 'p1'], ['start', 'p1'], ['flush-dns'], ['prepare', path.resolve('src')], ['start-all', 'Work'], ['stop-all', '']]);
   } finally { server.close(); await rm(dataDir, { recursive: true, force: true }); }
 });
 
@@ -141,4 +145,34 @@ test('rejects invalid create flags during preview without trying to launch the w
     assert.equal(missing.code, 1, missing.output);
     assert.match(missing.output, /--name.*--hostname/);
   } finally { await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test('sets and clears folder and tags, and filters CLI lists by normalized tag', async t => {
+  const { openStateDatabase, StateStore } = await import('../dist/index.js');
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'cf-cli-grouping-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const db = openStateDatabase(path.join(dataDir, 'state.db'));
+  const store = new StateStore(db);
+  const shop = store.saveProject({ displayName: 'Shop', path: dataDir, profile: 'custom' });
+  const docs = store.saveProject({ displayName: 'Docs', path: dataDir, profile: 'custom', tags: ['Work'] });
+  db.close();
+  const cli = async (...args) => {
+    const result = await runCli(args, { CLOUDFLARE_TOOL_KIT_DATA_DIR: dataDir });
+    assert.equal(result.code, 0, result.output);
+    return JSON.parse(result.output);
+  };
+  await cli('folder', shop.id.slice(0, 8), 'My sites');
+  await cli('tag', 'Shop', 'add', 'Work', ' work ', 'Blue');
+  const filtered = await cli('list', '--folder', 'My sites', '--tag', 'WORK', '--json');
+  assert.deepEqual(filtered.map(p => [p.id, p.folder, p.tags]), [[shop.id, 'My sites', ['Work', 'Blue']]]);
+  assert.deepEqual((await cli('list', '--folder', '', '--json')).map(p => p.id), [docs.id]);
+  await cli('tag', 'Shop', 'remove', 'WORK');
+  assert.deepEqual((await cli('list', '--folder', 'My sites', '--json'))[0].tags, ['Blue']);
+  await Promise.all([cli('tag', 'Shop', 'add', 'One'), cli('tag', 'Shop', 'add', 'Two')]);
+  assert.deepEqual(new Set((await cli('list', '--folder', 'My sites', '--json'))[0].tags), new Set(['Blue', 'One', 'Two']));
+  await cli('tag', 'Shop', '--clear');
+  await cli('folder', 'Shop', '--clear');
+  const saved = (await cli('list', '--folder', '', '--json')).find(p => p.id === shop.id);
+  assert.equal(saved.folder, undefined);
+  assert.deepEqual(saved.tags, []);
 });

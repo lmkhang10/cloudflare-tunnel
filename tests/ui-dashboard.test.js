@@ -99,7 +99,7 @@ function dashboardScript(responses, boot = {}) {
   const elements = new Map();
   const calls = [];
   const element = selector => {
-    if (!elements.has(selector)) elements.set(selector, { innerHTML: '', querySelector: () => ({}), classList: { toggle() {} } });
+    if (!elements.has(selector)) elements.set(selector, { innerHTML: '', dataset: {}, children: [], value: '', addEventListener() {}, replaceChildren() {}, querySelector: () => ({}), classList: { toggle() {} } });
     return elements.get(selector);
   };
   const context = createContext({
@@ -130,7 +130,7 @@ function dashboardScript(responses, boot = {}) {
     calls, element, dispatch, streamEvent: (type, event) => streamListeners.get(type)(event),
     run: source => runInContext(source, context),
     click: (dataset, selector) => {
-      const button = { dataset, closest: query => query === 'button,a' || (selector && query.includes(selector)) ? button : null, matches: () => false };
+      const button = { dataset, closest: query => query === 'button,a' || (selector && query.includes(selector)) ? button : null, matches: () => false, hasAttribute: () => false };
       return dispatch('click', button);
     },
   };
@@ -278,4 +278,44 @@ test('pushes project changes over Server-Sent Events only when they change', asy
     await readUntil(/"Running"/);
     assert.equal(text.match(/event: projects/g).length, 2);
   } finally { controller.abort(); server.closeAllConnections(); server.close(); }
+});
+
+test('renders escaped folder labels and interactive project tags', () => {
+  const page = dashboardScript({});
+  const section = { dataset: {} };
+  page.run('document.createElement=()=>q("#test-folder")');
+  Object.assign(page.element('#test-folder'), section);
+  const folder = page.run('createFolderSection("<Work>")');
+  assert.equal(folder.dataset.folderGroup, '<Work>');
+  assert.match(folder.innerHTML, /&lt;Work&gt;.*Start folder.*Stop folder/);
+  assert.match(page.run('createFolderSection("").innerHTML'), />Ungrouped</);
+  const row = page.run('row({id:"p1",tags:["A&B"],kind:"quick"})');
+  assert.match(row, /<button class="tag" type="button" data-filter-tag="A&amp;B">A&amp;B<\/button>/);
+});
+
+test('routes folder and tag settings and preserves the empty folder bulk filter', async t => {
+  const calls = [];
+  const service = {
+    updateProjectSettings: async (id, grouping) => { calls.push(['settings', id, grouping]); },
+    startAll: async filter => { calls.push(['start', filter]); return []; },
+    stopAll: async filter => { calls.push(['stop', filter]); },
+  };
+  const server = createServer({ service, sessionToken: 'grouping-token' });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const post = (path, body) => fetch(url + path, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-confirmation-token': 'grouping-token' },
+    body: JSON.stringify(body),
+  });
+  assert.equal((await post('/api/projects/p1/settings', { folder: 'Work', tags: ['Blue'] })).status, 200);
+  assert.equal((await post('/api/projects/start-all', { folder: 'Work' })).status, 200);
+  assert.equal((await post('/api/projects/stop-all', { folder: '' })).status, 200);
+  assert.deepEqual(calls, [['settings', 'p1', { folder: 'Work', tags: ['Blue'] }], ['start', { folder: 'Work' }], ['stop', { folder: '' }]]);
+});
+
+test('round-trips tags saved through the CLI that contain commas or quotes', () => {
+  const page = dashboardScript({});
+  const result = page.run(`tagsFromInput(['Front, back', 'Say "hi"', 'QA'].map(formatTag).join(', '))`);
+  assert.deepEqual([...result], ['Front, back', 'Say "hi"', 'QA']);
 });

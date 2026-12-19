@@ -27,10 +27,12 @@ test('reconciles stored sessions before showing project status', async () => {
 test('prepares a review plan before executing a workflow', async () => {
   let received;
   const service = new TunnelKitService({ store: {}, supervisor: {}, cloudflare: {}, namedWorkflow: {}, quickWorkflow: { run: async input => { received = input; return { state: 'succeeded' }; } } });
-  const plan = await service.prepareQuick({ projectPath: '/work/shop', profile: 'custom', localUrl: 'http://127.0.0.1:8000' });
+  const plan = await service.prepareQuick({ projectPath: '/work/shop', profile: 'custom', localUrl: 'http://127.0.0.1:8000', folder: ' Work ', tags: [' Test ', 'test'] });
   assert.deepEqual(plan.effects, ['Start a temporary Quick Tunnel to http://127.0.0.1:8000.']);
   await service.execute(plan.id, ['start-connector']);
   assert.equal(received.localUrl, 'http://127.0.0.1:8000');
+  assert.equal(received.folder, 'Work');
+  assert.deepEqual(received.tags, ['Test']);
 });
 
 test('normalizes tunnel names and rejects invalid settings before the review step', async () => {

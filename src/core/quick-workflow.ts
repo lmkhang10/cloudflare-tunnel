@@ -10,7 +10,7 @@ import type { StateStore } from '../persistence/store.js';
 import type { ProcessSupervisor } from '../providers/process-supervisor.js';
 
 const QUICK_URL = /https:\/\/[-a-z0-9]+\.trycloudflare\.com/i;
-type QuickInput = { projectPath: string; displayName?: string; profile: Profile; localUrl: string; origin?: OriginOptions; allowedEmails?: string[] };
+type QuickInput = { projectPath: string; displayName?: string; folder?: string; tags?: string[]; profile: Profile; localUrl: string; origin?: OriginOptions; allowedEmails?: string[] };
 
 const activeConnectorError = { code: 'CONNECTOR_ALREADY_RUNNING', reason: 'A Quick Tunnel connector is already running for this project.', fix: 'Stop or restart the project instead of starting it again.' };
 
@@ -63,7 +63,7 @@ export class QuickTunnelWorkflow {
     // A folder may also hold custom-domain projects; reuse only its Quick Tunnel project.
     const saved = this.store.listProjects().find(project => project.path === projectPath && this.store.getTunnelForProject(project.id)?.kind === 'quick');
     if (saved && this.connectorIsActive(`quick:${saved.id}`)) return { state: 'failed', projectId: saved.id, error: activeConnectorError };
-    const project = this.store.saveProject({ id: saved?.id, displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile });
+    const project = this.store.saveProject({ id: saved?.id, displayName: input.displayName ?? path.basename(input.projectPath), path: projectPath, profile: input.profile, folder: input.folder || undefined, tags: input.tags?.length ? input.tags : undefined });
     this.store.saveTunnel({ projectId: project.id, kind: 'quick', localUrl: input.localUrl, origin: input.origin, allowedEmails: input.allowedEmails });
     const run = this.store.createWorkflow({ projectId: project.id, kind: 'quick' });
     const runner = new WorkflowRunner(this.store, run.id);

@@ -38,6 +38,30 @@ import type { DnsRecordCheck } from '../providers/cloudflare-dns.js';
 
 const PLAN_TTL_MS = 10 * 60_000;
 
+function normalizeFolder(value: unknown): string {
+  if (typeof value !== 'string') throw groupingError('folder', 'Folder must be a string.');
+  return value.trim();
+}
+
+function normalizeTags(value: unknown): string[] {
+  if (!Array.isArray(value)) throw groupingError('tags', 'Tags must be a list of strings.');
+  const tags = new Map<string, string>();
+  for (const item of value) {
+    if (typeof item !== 'string') throw groupingError('tags', 'Tags must be a list of strings.');
+    const tag = item.trim();
+    if (!tag) continue;
+    if ([...tag].length > 32) throw groupingError('tags', 'Each tag must be at most 32 characters.');
+    const key = tag.toLowerCase();
+    if (!tags.has(key)) tags.set(key, tag);
+  }
+  if (tags.size > 10) throw groupingError('tags', 'A project can have at most 10 tags.');
+  return [...tags.values()];
+}
+
+function groupingError(field: string, reason: string): Error {
+  return Object.assign(new Error(reason), { issues: [{ field, reason }] });
+}
+
 interface PreparedPlan { id: string; kind: 'quick' | 'named'; input: any; effects: string[]; warnings: string[]; confirmations: string[]; createdAt: number; }
 
 /** Shown before every start: a tunnel URL is reachable by anyone who has it unless it is protected. */
@@ -206,7 +230,11 @@ export class TunnelKitService {
     const validation = validateTunnelConfig({ profile: input.profile ?? 'custom', operation: kind === 'named' ? 'create' : 'quick', localUrl: input.localUrl, tunnelName: input.tunnelName, hostname: input.hostname, projectRoot: input.projectPath, allowPrivateNetwork: input.origin?.allowPrivateNetwork });
     issues.push(...validation.issues);
     if (issues.length) throw Object.assign(new Error(`${issues[0].reason} ${issues[0].fix}`), { issues });
-    return { ...input, hostname: validation.normalized?.hostname };
+    return {
+      ...input, hostname: validation.normalized?.hostname,
+      folder: input.folder === undefined ? undefined : normalizeFolder(input.folder),
+      tags: input.tags === undefined ? undefined : normalizeTags(input.tags),
+    };
   }
 
   private savePlan(kind: 'quick' | 'named', input: any, effects: string[], confirmations: string[], warnings: string[] = []): PreparedPlan {
@@ -304,8 +332,26 @@ export class TunnelKitService {
   }
 
   runningProjectIds(): string[] { return this.store.listProjects().filter((project: any) => { try { return this.supervisor.status(this.store.getLatestSession(project.id).processKey).state === 'running'; } catch { return false; } }).map((project: any) => project.id); }
-  async startAll(): Promise<any[]> { const running = new Set(this.runningProjectIds()); const results = []; for (const project of this.store.listProjects()) if (!running.has(project.id)) results.push({ projectId: project.id, result: await this.start(project.id).catch((error: Error) => ({ state: 'failed', error: { reason: error.message } })) }); return results; }
-  async stopAll(): Promise<void> { for (const id of this.runningProjectIds()) await this.stop(id).catch(() => undefined); await this.supervisor.stopAll?.(); }
+  async startAll(filter: { folder?: string } = {}): Promise<any[]> {
+    const folder = filter.folder === undefined ? undefined : normalizeFolder(filter.folder);
+    const running = new Set(this.runningProjectIds());
+    const results = [];
+    for (const project of this.store.listProjects()) {
+      if (running.has(project.id) || this.starting.has(project.id)) continue;
+      if (folder !== undefined && (project.folder ?? '') !== folder) continue;
+      results.push({ projectId: project.id, result: await this.start(project.id).catch((error: Error) => ({ state: 'failed', error: { reason: error.message } })) });
+    }
+    return results;
+  }
+
+  async stopAll(filter: { folder?: string } = {}): Promise<void> {
+    const folder = filter.folder === undefined ? undefined : normalizeFolder(filter.folder);
+    const running = new Set(this.runningProjectIds());
+    for (const project of this.store.listProjects()) {
+      if (running.has(project.id) && (folder === undefined || (project.folder ?? '') === folder)) await this.stop(project.id).catch(() => undefined);
+    }
+    if (folder === undefined) await this.supervisor.stopAll?.();
+  }
 
   /** Sessions recorded as running by a previous process are closed, since that process took its connectors with it. */
   reconcileSessions(): number {
@@ -314,9 +360,17 @@ export class TunnelKitService {
     return closed;
   }
 
-  async updateProjectSettings(projectId: string, input: { autoStart?: unknown; accountId?: unknown; confirmNewTunnel?: unknown }): Promise<any> {
+  async updateProjectSettings(projectId: string, input: { autoStart?: unknown; accountId?: unknown; confirmNewTunnel?: unknown; folder?: unknown; tags?: unknown; tagAction?: unknown }): Promise<any> {
     this.store.getProject(projectId);
-    if (input.autoStart !== undefined) { if (typeof input.autoStart !== 'boolean') throw new Error('autoStart must be true or false.'); this.store.setProjectAutoStart(projectId, input.autoStart); }
+    const folder = input.folder === undefined ? undefined : normalizeFolder(input.folder) || null;
+    const tags = input.tags === undefined ? undefined : normalizeTags(input.tags);
+    if (input.tagAction !== undefined && (!tags || (input.tagAction !== 'add' && input.tagAction !== 'remove'))) {
+      throw groupingError('tags', 'A tag action must be add or remove and include tags.');
+    }
+    if (input.tagAction !== undefined && (input.autoStart !== undefined || input.accountId !== undefined)) {
+      throw groupingError('tags', 'Save tag actions separately from connector settings.');
+    }
+    if (input.autoStart !== undefined && typeof input.autoStart !== 'boolean') throw new Error('autoStart must be true or false.');
     if (input.accountId !== undefined) {
       const accountId = input.accountId === '' || input.accountId === null ? undefined : String(input.accountId);
       if (accountId) this.store.getAccount(accountId);
@@ -328,6 +382,15 @@ export class TunnelKitService {
         if (tunnel.uuid && input.confirmNewTunnel !== true) throw new Error('This project already has a tunnel in its current account. Confirm that a new tunnel and DNS route should be created in the selected account.');
         this.store.saveTunnel({ ...tunnel, accountId, uuid: undefined, credentialsPath: undefined });
       }
+    }
+    if (input.autoStart !== undefined) this.store.setProjectAutoStart(projectId, input.autoStart as boolean);
+    if (input.tagAction === 'add') {
+      this.store.setProjectGrouping(projectId, { folder, tags: (current: string[]) => normalizeTags([...current, ...tags!]) });
+    } else if (input.tagAction === 'remove') {
+      const removed = new Set(tags!.map(tag => tag.toLowerCase()));
+      this.store.setProjectGrouping(projectId, { folder, tags: (current: string[]) => current.filter(tag => !removed.has(tag.toLowerCase())) });
+    } else if (folder !== undefined || tags !== undefined) {
+      this.store.setProjectGrouping(projectId, { folder, tags });
     }
     return (await this.listProjects()).find(project => project.id === projectId);
   }

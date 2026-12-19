@@ -65,7 +65,12 @@ Everyday:
                               Check that this computer resolves a custom domain, or clear the DNS cache
 
 Projects (PROJECT is an id, an id prefix, a name, or a folder; inside a project folder it can be left out):
-  cftk list [--json]          Saved projects with status and URL
+  cftk list [--folder NAME] [--tag TAG] [--json]
+                              Saved projects with status and URL
+  cftk folder PROJECT NAME | cftk folder PROJECT --clear
+  cftk tag PROJECT add|remove TAG... | cftk tag PROJECT --clear
+  cftk start|stop --all [--folder NAME]
+                              Use --folder "" for ungrouped projects
   cftk start|stop|restart|status|retry [PROJECT]
   cftk url [PROJECT] [--qr]
                               Print the public URL (for scripts), or a QR code to open it on a phone
@@ -153,7 +158,7 @@ function originFlags(current: Record<string, unknown> = {}): Record<string, unkn
   return touched ? next : undefined;
 }
 function allowedEmailsFlag(): string | undefined { return args.includes('--allow-email') ? value('--allow-email') ?? '' : args.includes('--allow-emails') ? value('--allow-emails') ?? '' : undefined; }
-const VALUE_FLAGS = new Set(['--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet', '--title', '--message', '--hours', '--scanners', '--countries', '--login-limit', '--login-paths', '--login-requests', '--out', '--origin']);
+const VALUE_FLAGS = new Set(['--folder', '--tag', '--url', '--name', '--hostname', '--path', '--project-name', '--profile', '--account', '--project', '--port', '--lines', '--host-header', '--tls-name', '--allow-email', '--allow-emails', '--label', '--delay', '--allow-token', '--duration', '--chat', '--vnet', '--title', '--message', '--hours', '--scanners', '--countries', '--login-limit', '--login-paths', '--login-requests', '--out', '--origin']);
 /** The project named by --project or the first positional argument, else the project saved for this folder. */
 async function projectRef(service: any, options: { required?: boolean } = {}): Promise<string | undefined> {
   let reference = value('--project');
@@ -174,16 +179,44 @@ async function projectRef(service: any, options: { required?: boolean } = {}): P
 async function readService(): Promise<any> { const running = await connectCurrentDaemon(); return running ? remoteService(running) : localService(); }
 
 function pad(text: string, width: number): string { return text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width); }
-async function listCommand() {
+function groupingFlag(name: '--folder' | '--tag'): string | undefined {
+  if (!flag(name)) return undefined;
+  const input = value(name);
+  if (input === undefined || input.startsWith('--')) throw new Error(`Provide a value for ${name}.`);
+  return input.trim();
+}
+
+async function groupingCommand() {
+  const [reference, action, ...tags] = positionals(1);
+  const clear = flag('--clear');
+  if (!reference || (clear ? action !== undefined : !action || (command === 'folder' ? tags.length > 0 : !['add', 'remove'].includes(action) || !tags.length))) {
+    throw new Error(command === 'folder' ? 'Usage: cftk folder PROJECT NAME | --clear' : 'Usage: cftk tag PROJECT add|remove TAG... | --clear');
+  }
   const service = await readService();
   try {
-    const projects = await service.listProjects();
-    if (flag('--json')) return print(projects.map((p: any) => ({ id: p.id, name: p.displayName, kind: p.kind, status: p.status, edge: p.edge, publicUrl: p.publicUrl, hostname: p.hostname, localUrl: p.localUrl, path: p.path, autoStart: p.autoStart, protected: p.protected })));
+    const id = await service.resolveProjectId(reference);
+    if (command === 'folder') return print(await service.updateProjectSettings(id, { folder: clear ? '' : action }));
+    if (clear) return print(await service.updateProjectSettings(id, { tags: [] }));
+    return print(await service.updateProjectSettings(id, { tags, tagAction: action }));
+  } finally { service.close(); }
+}
+
+async function listCommand() {
+  const folder = groupingFlag('--folder');
+  const tag = groupingFlag('--tag')?.toLowerCase();
+  const service = await readService();
+  try {
+    const projects = (await service.listProjects()).filter((p: any) =>
+      (folder === undefined || (p.folder ?? '') === folder) &&
+      (tag === undefined || p.tags?.some((label: string) => label.toLowerCase() === tag)));
+    if (flag('--json')) return print(projects.map((p: any) => ({ id: p.id, name: p.displayName, kind: p.kind, status: p.status, edge: p.edge, publicUrl: p.publicUrl, hostname: p.hostname, localUrl: p.localUrl, path: p.path, autoStart: p.autoStart, protected: p.protected, folder: p.folder, tags: p.tags ?? [] })));
+    if (!projects.length && (folder !== undefined || tag !== undefined)) return console.log('No matching projects.');
     if (!projects.length) return console.log('No projects yet. Create one with `cftk quick --url http://127.0.0.1:8000` or `cftk`.');
     console.log(`${pad('ID', 9)} ${pad('NAME', 20)} ${pad('KIND', 7)} ${pad('STATUS', 22)} ${pad('PUBLIC', 44)} LOCAL`);
     for (const p of projects) {
+      const grouping = [p.folder && `Folder: ${p.folder}`, p.tags?.length && `Tags: ${p.tags.join(', ')}`].filter(Boolean).join(' · ');
       const status = p.status === 'Running' && p.edge && p.edge !== 'connected' ? `Running (${p.edge})` : p.status;
-      console.log(`${pad(p.id.slice(0, 8), 9)} ${pad(p.displayName, 20)} ${pad(p.kind === 'named' ? 'domain' : 'quick', 7)} ${pad(status, 22)} ${pad(p.publicUrl ?? (p.hostname ? `(${p.hostname})` : '-'), 44)} ${p.localUrl ?? p.path}`);
+      console.log(`${pad(p.id.slice(0, 8), 9)} ${pad(p.displayName, 20)} ${pad(p.kind === 'named' ? 'domain' : 'quick', 7)} ${pad(status, 22)} ${pad(p.publicUrl ?? (p.hostname ? `(${p.hostname})` : '-'), 44)} ${p.localUrl ?? p.path}${grouping ? `  ${grouping}` : ''}`);
     }
   } finally { service.close(); }
 }
@@ -984,6 +1017,7 @@ async function main() {
   if (command === 'update') return update();
   if (command === 'dns') return dnsCommand(args[1]);
   if (command === 'list' || command === 'ls') return listCommand();
+  if (command === 'folder' || command === 'tag') return groupingCommand();
   if (command === 'url') return urlCommand();
   if (command === 'logs') return logsCommand();
   if (command === 'edit') return editCommand();
@@ -1024,8 +1058,23 @@ async function main() {
     }
   }
   if (['start', 'stop', 'restart', 'status', 'retry'].includes(command)) {
+    const bulk = flag('--all') && ['start', 'stop'].includes(command);
+    const folder = groupingFlag('--folder');
+    if (folder !== undefined && !bulk) throw new Error('--folder requires start or stop with --all.');
+    if (bulk && positionals(1).length) throw new Error('Choose either a project or --all.');
     const running = await connectCurrentDaemon();
     const service = running ? remoteService(running) : ['status', 'stop'].includes(command) ? localService() : await background();
+    if (bulk) {
+      try {
+        if (command === 'stop') {
+          await service.stopAll({ folder });
+          return print({ stopped: true });
+        }
+        const results = await service.startAll({ folder });
+        if (results.some((entry: any) => entry.result?.state === 'failed')) process.exitCode = 1;
+        return print({ results });
+      } finally { service.close(); }
+    }
     let projectId: string | undefined;
     try { projectId = await projectRef(service); } catch (error) { service.close(); throw error; }
     if (!projectId) { service.close(); if (!stdin.isTTY) interactiveRequired(); return runWizard(running ? remoteService(running) : await background()); }

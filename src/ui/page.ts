@@ -42,6 +42,11 @@ ${icons}
         <button class="btn ghost sm icon-only" data-action="refresh" aria-label="${t('Refresh')}" title="${t('Refresh')}"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
       </div>
     </div>
+    <div id="project-filters" class="project-filters hidden">
+      <input id="project-search" type="search" aria-label="${t('Search by name or hostname')}" placeholder="${t('Search by name or hostname')}">
+      <div id="tag-filters" class="tag-filters" role="group" aria-label="${t('Filter by tag')}"></div>
+    </div>
+    <datalist id="project-folders"></datalist><datalist id="project-tags"></datalist>
     <div class="list" id="projects"><div class="skeleton"></div><div class="skeleton"></div></div>
   </section>
   <section class="panel compact" aria-labelledby="env-title">
@@ -61,6 +66,8 @@ ${icons}
   <div class="drawer-body"><form id="setup-form" novalidate>
     <div id="fields">
       <div class="field"><label for="f-name">${t('Project name')}</label><input id="f-name" name="displayName" required placeholder="${t('My local app')}"></div>
+    <div class="field"><label for="f-folder">${t('Folder')} <span class="optional">${t('optional')}</span></label><input id="f-folder" name="folder" list="project-folders"></div>
+    <div class="field"><label for="f-tags">${t('Tags')} <span class="optional">${t('optional')}</span></label><input id="f-tags" name="tags" list="project-tags" aria-describedby="f-tags-hint"><p class="hint" id="f-tags-hint">${t('Separate tags with commas.')}</p></div>
       <div id="named-fields" class="hidden">
         <div class="field"><label for="f-tunnel">${t('Public hostname')}</label><div class="affix"><input id="f-tunnel" name="tunnelName" placeholder="my-app" autocapitalize="off" spellcheck="false"><span>.</span><select name="accountId" id="account-select" aria-label="${t('Domain')}"></select></div><input id="f-zone" class="hidden" name="zone" placeholder="example.com" aria-label="${t('Domain')}" autocapitalize="off" spellcheck="false"><p class="hint" id="zone-hint">${t('The subdomain is also the tunnel name. Each domain is a Cloudflare account.')} <a href="#" data-open-settings="accounts">${t('Manage accounts')}</a></p></div>
       </div>
@@ -84,6 +91,8 @@ ${icons}
   <div class="drawer-head"><div><h2 id="edit-title">${t('Edit project')}</h2><p class="muted" id="edit-subtitle">${t('A running tunnel restarts with the new settings.')}</p></div><button class="close" data-close-edit aria-label="${t('Close')}"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
   <div class="drawer-body"><form id="edit-form" novalidate>
     <div class="field"><label for="e-name">${t('Project name')}</label><input id="e-name" name="displayName" required maxlength="80"></div>
+    <div class="field"><label for="e-folder">${t('Folder')} <span class="optional">${t('optional')}</span></label><input id="e-folder" name="folder" list="project-folders"></div>
+    <div class="field"><label for="e-tags">${t('Tags')} <span class="optional">${t('optional')}</span></label><input id="e-tags" name="tags" list="project-tags" aria-describedby="e-tags-hint"><p class="hint" id="e-tags-hint">${t('Separate tags with commas.')}</p></div>
     <div class="field"><label for="e-url">${t('Local application URL')}</label><input id="e-url" name="localUrl" required placeholder="http://127.0.0.1:8000"><p class="hint">${t('Change the port here if the app runs somewhere else.')}</p></div>
     <div class="field" id="edit-protect"><label for="e-emails">${t('Only these people can open it')} <span class="optional">${t('optional')}</span></label><input id="e-emails" name="allowedEmails" placeholder="alice@example.com, *@company.com" autocapitalize="off" spellcheck="false"><p class="hint">${t('One-time PIN by email. Empty makes the URL public.')}</p></div>
     <details class="advanced" id="edit-advanced"><summary>${t('Origin options')}</summary>
@@ -240,6 +249,15 @@ input[aria-invalid=true]{border-color:var(--danger)}
 .head-actions{display:flex;gap:var(--sp-2);align-items:center}
 
 .list{border-top:1px solid var(--border)}
+.project-filters,.folder-head{padding:10px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.project-filters input{width:min(100%,300px)}
+.tag-filters{display:flex;gap:6px;flex-wrap:wrap}
+button.tag{cursor:pointer;font:inherit;font-size:var(--fs-xs);max-width:100%;overflow-wrap:anywhere;white-space:normal}
+button.tag[aria-pressed=true]{background:var(--text);color:var(--surface)}
+.folder-head{background:var(--surface-2);border-bottom:1px solid var(--border)}
+.folder-toggle{flex:1;min-width:0;text-align:left;justify-content:flex-start;overflow-wrap:anywhere}
+.folder-toggle[aria-expanded=false] .folder-arrow{transform:rotate(-90deg)}
+.folder-arrow{display:inline-block}
 .row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--sp-2) var(--sp-4);align-items:center;padding:var(--sp-3) var(--sp-5);border-bottom:1px solid var(--border)}
 .row:last-child{border-bottom:0}
 .row:hover{background:color-mix(in srgb,var(--surface-2) 60%,transparent)}
@@ -400,6 +418,61 @@ function updateZone(){const zone=q('#account-select').selectedOptions[0]?.datase
 
 /* ---------- project list ---------- */
 let bulkRunning=false;
+const filterKey='cftk.project-filters';
+let savedFilters={};
+try{savedFilters=JSON.parse(localStorage.getItem(filterKey))||{}}catch{}
+const strings=value=>Array.isArray(value)?value.filter(item=>typeof item==='string'):[];
+const selectedTags=new Set(strings(savedFilters.tags));
+const collapsedFolders=new Set(strings(savedFilters.collapsed));
+const searchInput=q('#project-search');
+searchInput.value=typeof savedFilters.search==='string'?savedFilters.search:'';
+function saveFilters(){
+  try{localStorage.setItem(filterKey,JSON.stringify({search:searchInput.value,tags:[...selectedTags],collapsed:[...collapsedFolders]}))}catch{}
+}
+function tagsFromInput(value){
+  return [...value.matchAll(/(?:^|,)\s*(?:"((?:[^"]|"")*)"\s*(?=,|$)|([^,]*))/g)]
+    .map(([,quoted,plain])=>(quoted===undefined?plain:quoted.replace(/""/g,'"')).trim()).filter(Boolean);
+}
+function formatTag(tag){return /[",]/.test(tag)?'"'+tag.replace(/"/g,'""')+'"':tag}
+function groupingFromForm(form){return {folder:form.elements.folder.value.trim(),tags:tagsFromInput(form.elements.tags.value)}}
+function filterTags(){
+  const tags=new Map([...selectedTags].map(key=>[key,key]));
+  for(const p of projects)for(const tag of p.tags||[])tags.set(tag.toLowerCase(),tag);
+  return tags;
+}
+function toggleTag(tag){const key=tag.toLowerCase();if(selectedTags.has(key))selectedTags.delete(key);else selectedTags.add(key);saveFilters();render()}
+function updateTagSuggestions(input){
+  const parts=[...input.value.matchAll(/(?:^|,)\s*(?:"(?:[^"]|"")*"\s*(?=,|$)|[^,]*)/g)];
+  const active=parts.at(-1);
+  const prefix=active?.index?input.value.slice(0,active.index+1).trimEnd()+' ':'';
+  const taken=new Set(tagsFromInput(prefix).map(tag=>tag.toLowerCase()));
+  const last=tagsFromInput(active?.[0]||'').at(-1)?.toLowerCase()||'';
+  q('#project-tags').replaceChildren(...[...filterTags()].filter(([key])=>!taken.has(key)&&key.startsWith(last)).map(([,tag])=>new Option(prefix+formatTag(tag))));
+}
+function patchFilters(folders){
+  q('#project-filters').classList.toggle('hidden',!projects.length);
+  const tags=filterTags();
+  const picker=q('#tag-filters');
+  const signature=JSON.stringify([...tags.keys()]);
+  if(picker.dataset.signature!==signature){
+    picker.replaceChildren(...[...tags].map(([key])=>{
+      const button=document.createElement('button');button.className='tag';button.dataset.filterTag=key;return button;
+    }));
+    picker.dataset.signature=signature;
+  }
+  for(const button of picker.children){
+    const key=button.dataset.filterTag;
+    setText(button,tags.get(key));
+    button.setAttribute('aria-pressed',String(selectedTags.has(key)));
+  }
+  const suggestions=q('#project-folders');
+  const folderSignature=JSON.stringify(folders);
+  if(suggestions.dataset.signature!==folderSignature){
+    suggestions.replaceChildren(...folders.map(folder=>new Option(folder)));
+    suggestions.dataset.signature=folderSignature;
+  }
+}
+searchInput.addEventListener('input',()=>{saveFilters();render()});
 async function load(){if(!accountsCache)await loadAccounts();try{const data=await api('/api/projects');projects=data.projects||[];render()}catch(e){q('#projects').innerHTML='<div class="empty-state"><b>'+t('Could not load projects')+'</b><p>'+esc(e.message)+'</p><button class="btn secondary" data-action="refresh">'+t('Try again')+'</button></div>'}}
 function render(){
   const live=projects.filter(p=>p.status==='Running').length;
@@ -412,25 +485,79 @@ function render(){
 const rowSignatures=new Map();
 function patchRows(){
   const list=q('#projects');
-  if(!projects.length){if(!list.querySelector('.empty-state')){list.innerHTML=emptyState();rowSignatures.clear()}return}
-  list.querySelector('.empty-state,.skeleton')&&(list.innerHTML='');
-  const wanted=new Set(projects.map(p=>p.id));
-  for(const el of qa('[data-row]',list))if(!wanted.has(el.dataset.row)){el.remove();rowSignatures.delete(el.dataset.row)}
-  let previous=null;
+  const groups=new Map();
   for(const p of projects){
-    const signature=JSON.stringify([p,busy[p.id]||'',projectErrors[p.id]||null,openDetails.has(p.id)]);
-    let el=q('[data-row="'+CSS.escape(p.id)+'"]',list);
-    if(!el||rowSignatures.get(p.id)!==signature){
-      const holder=document.createElement('div');holder.innerHTML=row(p);const fresh=holder.firstElementChild;
-      const oldDetails=el&&q('[data-details]',el),newDetails=q('[data-details]',fresh);
-      if(oldDetails&&newDetails&&openDetails.has(p.id)){newDetails.replaceWith(oldDetails)}
-      if(el)el.replaceWith(fresh);else list.append(fresh);
-      el=fresh;rowSignatures.set(p.id,signature);
-    }
-    if(previous?previous.nextElementSibling!==el:list.firstElementChild!==el)(previous?previous.after(el):list.prepend(el));
-    previous=el;
+    const folder=p.folder||'';
+    if(!groups.has(folder))groups.set(folder,[]);
+    groups.get(folder).push(p);
   }
+  const folders=[...groups.keys()].filter(Boolean).sort((a,b)=>a.localeCompare(b));
+  patchFilters(folders);
+  if(!projects.length){if(!list.querySelector('.empty-state:not(.no-project-matches)')){list.innerHTML=emptyState();rowSignatures.clear()}return}
+  list.querySelector('.empty-state:not(.no-project-matches),.skeleton')&&(list.innerHTML='');
+
+  const search=searchInput.value.trim().toLowerCase();
+  const matches=p=>(!search||[p.displayName,p.hostname,p.publicUrl].some(value=>value?.toLowerCase().includes(search)))
+    &&[...selectedTags].every(key=>(p.tags||[]).some(tag=>tag.toLowerCase()===key));
+  const existingRows=new Map(qa('[data-row]',list).map(el=>[el.dataset.row,el]));
+  const sections=new Map(qa('[data-folder-group]',list).map(el=>[el.dataset.folderGroup,el]));
+  let previousGroup=null,visibleCount=0;
+  const place=(parent,element,previous)=>{
+    if((previous?previous.nextElementSibling:parent.firstElementChild)!==element){
+      parent.insertBefore(element,previous?previous.nextElementSibling:parent.firstElementChild);
+    }
+  };
+  for(const folder of [...folders,...(groups.has('')?['']:[])]){
+    const members=groups.get(folder),visible=members.filter(matches);
+    if(!visible.length)continue;
+    visibleCount+=visible.length;
+    let parent=list;
+    if(folders.length){
+      const section=sections.get(folder)||createFolderSection(folder);
+      sections.delete(folder);
+      const live=members.filter(p=>p.status==='Running').length;
+      const toggle=q('[data-toggle-folder]',section);
+      const collapsed=collapsedFolders.has(folder);
+      toggle.setAttribute('aria-expanded',String(!collapsed));
+      setText(q('[data-folder-count]',section),t('{live}/{total} running',{live,total:members.length}));
+      q('[data-action="start-all"]',section).disabled=bulkRunning||members.every(p=>['Running','Starting'].includes(p.status));
+      q('[data-action="stop-all"]',section).disabled=bulkRunning||!live;
+      place(list,section,previousGroup);
+      previousGroup=section;
+      parent=q('[data-folder-rows]',section);
+      parent.hidden=collapsed;
+    }
+    let previous=null;
+    for(const p of visible){
+      const signature=JSON.stringify([p,busy[p.id]||'',projectErrors[p.id]||null,openDetails.has(p.id)]);
+      let el=existingRows.get(p.id);
+      existingRows.delete(p.id);
+      if(!el||rowSignatures.get(p.id)!==signature){
+        const holder=document.createElement('div');holder.innerHTML=row(p);const fresh=holder.firstElementChild;
+        const oldDetails=el&&q('[data-details]',el),newDetails=q('[data-details]',fresh);
+        if(oldDetails&&newDetails&&openDetails.has(p.id))newDetails.replaceWith(oldDetails);
+        if(el)el.replaceWith(fresh);
+        el=fresh;rowSignatures.set(p.id,signature);
+      }
+      place(parent,el,previous);
+      previous=el;
+    }
+  }
+  for(const [id,el] of existingRows){el.remove();rowSignatures.delete(id)}
+  for(const section of sections.values())section.remove();
+  const noMatches=q('.no-project-matches',list);
+  if(!visibleCount&&!noMatches)list.insertAdjacentHTML('beforeend','<p class="no-project-matches empty-state">'+t('No matching tunnels')+'</p>');
+  if(visibleCount&&noMatches)noMatches.remove();
   for(const id of openDetails)renderDetails(id);
+}
+function createFolderSection(folder){
+  const section=document.createElement('section');
+  section.dataset.folderGroup=folder;
+  section.innerHTML='<div class="folder-head"><button class="btn ghost sm folder-toggle" data-toggle-folder><span class="folder-arrow" aria-hidden="true">▾</span><b>'+esc(folder||t('Ungrouped'))+'</b></button>'
+    +'<span class="muted" data-folder-count></span>'
+    +'<button class="btn secondary sm" data-action="start-all">'+t('Start folder')+'</button>'
+    +'<button class="btn secondary sm" data-action="stop-all">'+t('Stop folder')+'</button></div><div data-folder-rows></div>';
+  return section;
 }
 function emptyState(){return '<div class="empty-state"><h2>'+t('No tunnels yet')+'</h2><p>'+t('Share a local app with a temporary URL or connect your own domain.')+'</p><div class="choices"><button class="choice" data-new="quick">'+icon('bolt')+'<b>'+t('Quick Tunnel')+'</b><small>'+t('Temporary trycloudflare.com URL. No account needed.')+'</small></button><button class="choice" data-new="named">'+icon('globe')+'<b>'+t('Custom domain')+'</b><small>'+t('Your own hostname through a Cloudflare account.')+'</small></button></div></div>'}
 function statusBadge(p){if(p.status==='Starting'&&!busy[p.id])return '<span class="badge"><span class="spinner" aria-hidden="true"></span>'+t('Starting…')+'</span>';if(busy[p.id])return '<span class="badge"><span class="spinner" aria-hidden="true"></span>'+esc(busy[p.id])+'</span>';if(p.status==='Running')return '<span class="badge success">'+t('Running')+'</span>';if(p.status==='Needs attention')return '<span class="badge warning">'+t('Needs attention')+'</span>';if(projectErrors[p.id])return '<span class="badge danger">'+t('Failed')+'</span>';return '<span class="badge">'+t('Stopped')+'</span>'}
@@ -442,7 +569,7 @@ function row(p){
   const failure=projectErrors[p.id]&&!isRunning?'<div class="notice danger" role="alert"><b>'+esc(projectErrors[p.id].title)+'</b>'+esc(projectErrors[p.id].detail)+(projectErrors[p.id].code==='DNS_RECORD_EXISTS'?'<div class="row-actions" style="margin-top:8px"><button class="btn danger sm" data-project="'+esc(p.id)+'" data-command="replace-dns">'+t('Replace DNS record')+'</button></div>':projectErrors[p.id].code==='TUNNEL_NAME_CONFLICT'?'<div class="row-actions" style="margin-top:8px"><button class="btn danger sm" data-project="'+esc(p.id)+'" data-command="replace-tunnel">'+t('Replace old tunnel')+'</button><button class="btn secondary sm" data-action="edit" data-project="'+esc(p.id)+'">'+t('Edit tunnel name')+'</button></div>':'')+'</div>':'';
   const dnsNotice=isRunning&&p.dnsWarning?'<div class="notice warning" role="status"><b>'+esc(p.dnsWarning.reason)+'</b>'+esc(p.dnsWarning.fix)+'<div class="row-actions" style="margin-top:8px">'+(p.dnsWarning.code==='LOCAL_DNS_STALE'?'<button class="btn primary sm" data-action="dns-flush">'+icon('refresh')+t('Clear DNS cache')+'</button>':'')+'<button class="btn secondary sm" data-dns-check="'+esc(p.id)+'">'+t('Check again')+'</button></div></div>':'';
   return '<article class="row" data-row="'+esc(p.id)+'">'
-   +'<div class="row-main"><i class="dot '+dot+'"></i><div class="row-text"><div class="row-title"><b>'+esc(p.displayName)+'</b><span class="tag">'+(p.kind==='named'?t('Custom domain'):t('Quick Tunnel'))+'</span>'+(p.accountLabel?'<span class="tag">'+esc(p.accountLabel)+'</span>':'')+(p.protected?'<span class="tag" title="'+t('Only listed emails can open the URL')+'">'+t('Email-protected')+'</span>':'')+(offline?'<span class="tag" title="'+t('The connector is running but has no connection to Cloudflare')+'">'+(p.edge==='connecting'?t('Connecting to Cloudflare…'):t('Connector not responding'))+'</span>':'')+'</div>'
+   +'<div class="row-main"><i class="dot '+dot+'"></i><div class="row-text"><div class="row-title"><b>'+esc(p.displayName)+'</b><span class="tag">'+(p.kind==='named'?t('Custom domain'):t('Quick Tunnel'))+'</span>'+(p.accountLabel?'<span class="tag">'+esc(p.accountLabel)+'</span>':'')+(p.protected?'<span class="tag" title="'+t('Only listed emails can open the URL')+'">'+t('Email-protected')+'</span>':'')+(offline?'<span class="tag" title="'+t('The connector is running but has no connection to Cloudflare')+'">'+(p.edge==='connecting'?t('Connecting to Cloudflare…'):t('Connector not responding'))+'</span>':'')+(p.tags||[]).map(tag=>'<button class="tag" type="button" data-filter-tag="'+esc(tag)+'">'+esc(tag)+'</button>').join('')+'</div>'
    +'<div class="row-meta">'+url+'<code>'+esc(p.localUrl||p.path)+'</code></div></div></div>'
    +'<div class="row-side"><label class="autostart" title="'+t('Start this project when the background service launches')+'"><span class="switch"><input type="checkbox" data-autostart-project="'+esc(p.id)+'"'+(p.autoStart?' checked':'')+' aria-label="'+t('Start {name} with the service',{name:esc(p.displayName)})+'"><i aria-hidden="true"></i></span>'+t('Auto-start')+'</label>'+statusBadge(p)+action
    +'<div class="menu-anchor"><button class="btn ghost sm icon-only" data-row-menu="'+esc(p.id)+'" aria-label="'+t('More actions for {name}',{name:esc(p.displayName)})+'" aria-haspopup="menu">'+icon('more')+'</button></div></div>'
@@ -470,12 +597,12 @@ async function runCommand(id,command){
   finally{delete busy[id];await load()}
 }
 
-async function runBulkCommand(command){
+async function runBulkCommand(command,folder){
   if(bulkRunning)return;
   bulkRunning=true;
   render();
   try{
-    const response=await api('/api/projects/'+command,{method:'POST',body:'{}'});
+    const response=await api('/api/projects/'+command,{method:'POST',body:JSON.stringify({folder})});
     if(command==='start-all'){
       let failures=0;
       for(const {projectId,result} of response.results||[]){
@@ -601,7 +728,7 @@ function toggleDetails(id){if(openDetails.has(id)){openDetails.delete(id);delete
 
 /* ---------- edit ---------- */
 let editId=null;
-async function openEdit(id,trigger){closeMenus();const p=projects.find(x=>x.id===id);if(!p)return;let tunnel={};try{tunnel=(await api('/api/projects/'+encodeURIComponent(id))).tunnel||{}}catch{}editId=id;const f=q('#edit-form');f.reset();qa('#edit-form .field-error').forEach(el=>el.remove());qa('#edit-form [aria-invalid]').forEach(el=>el.setAttribute('aria-invalid','false'));const named=p.kind==='named';f.displayName.value=p.displayName||'';f.localUrl.value=p.localUrl||tunnel.localUrl||'';f.hostname.value=tunnel.hostname||p.hostname||'';f.tunnelName.value=tunnel.name||'';f.tunnelName.disabled=Boolean(tunnel.uuid);q('#e-tunnel-hint').textContent=tunnel.uuid?t('Cloudflare cannot rename an existing tunnel.'):t('Lowercase letters, numbers, and hyphens.');q('#edit-named').classList.toggle('hidden',!named);const origin=tunnel.origin||{};f.o_httpHostHeader.value=origin.httpHostHeader||'';f.o_originServerName.value=origin.originServerName||'';f.o_noTLSVerify.checked=Boolean(origin.noTLSVerify);f.o_allowPrivateNetwork.checked=Boolean(origin.allowPrivateNetwork);q('#edit-advanced').open=Object.keys(origin).length>0;f.allowedEmails.value=(tunnel.allowedEmails||[]).join(', ');q('#edit-protect').classList.toggle('hidden',named);editAccess=null;editOffline=null;editNoCache=null;editWaf=null;if(named){loadEditAccess(id);loadEditOffline(id);loadEditNoCache(id);loadEditWaf(id)}q('#edit-subtitle').textContent=p.status==='Running'?t('Saving restarts the running tunnel with the new settings.'):t('Changes apply the next time the tunnel starts.');const d=q('#edit');d._trigger=trigger;d.classList.add('open');d.setAttribute('aria-hidden','false');document.body.style.overflow='hidden';setTimeout(()=>f.localUrl.focus(),250)}
+async function openEdit(id,trigger){closeMenus();const p=projects.find(x=>x.id===id);if(!p)return;let tunnel={};try{tunnel=(await api('/api/projects/'+encodeURIComponent(id))).tunnel||{}}catch{}editId=id;const f=q('#edit-form');f.reset();qa('#edit-form .field-error').forEach(el=>el.remove());qa('#edit-form [aria-invalid]').forEach(el=>el.setAttribute('aria-invalid','false'));const named=p.kind==='named';f.displayName.value=p.displayName||'';f.folder.value=p.folder||'';f.tags.value=(p.tags||[]).map(formatTag).join(', ');f.localUrl.value=p.localUrl||tunnel.localUrl||'';f.hostname.value=tunnel.hostname||p.hostname||'';f.tunnelName.value=tunnel.name||'';f.tunnelName.disabled=Boolean(tunnel.uuid);q('#e-tunnel-hint').textContent=tunnel.uuid?t('Cloudflare cannot rename an existing tunnel.'):t('Lowercase letters, numbers, and hyphens.');q('#edit-named').classList.toggle('hidden',!named);const origin=tunnel.origin||{};f.o_httpHostHeader.value=origin.httpHostHeader||'';f.o_originServerName.value=origin.originServerName||'';f.o_noTLSVerify.checked=Boolean(origin.noTLSVerify);f.o_allowPrivateNetwork.checked=Boolean(origin.allowPrivateNetwork);q('#edit-advanced').open=Object.keys(origin).length>0;f.allowedEmails.value=(tunnel.allowedEmails||[]).join(', ');q('#edit-protect').classList.toggle('hidden',named);editAccess=null;editOffline=null;editNoCache=null;editWaf=null;if(named){loadEditAccess(id);loadEditOffline(id);loadEditNoCache(id);loadEditWaf(id)}q('#edit-subtitle').textContent=p.status==='Running'?t('Saving restarts the running tunnel with the new settings.'):t('Changes apply the next time the tunnel starts.');const d=q('#edit');d._trigger=trigger;d.classList.add('open');d.setAttribute('aria-hidden','false');document.body.style.overflow='hidden';setTimeout(()=>f.localUrl.focus(),250)}
 function closeEdit(){const d=q('#edit');if(!d.classList.contains('open')||q('#edit-save').disabled)return;d.classList.remove('open');d.setAttribute('aria-hidden','true');document.body.style.overflow='';if(d._trigger&&d._trigger.focus&&document.contains(d._trigger))d._trigger.focus();editId=null}
 let editOffline=null;
 async function loadEditOffline(id){const f=q('#edit-form'),box=q('#edit-offline'),hint=q('#e-offline-hint');f.offlineOn.checked=false;f.offlineOn.disabled=true;q('#e-offline-fields').classList.add('hidden');q('#e-offline-badge').innerHTML='';
@@ -665,8 +792,15 @@ async function saveEditAccess(id){const f=q('#edit-form');if(!editAccess||editAc
   if(!emails&&!clients.length){if(!editAccess.protected)return[];await api('/api/projects/'+encodeURIComponent(id)+'/access/off',{method:'POST',body:'{}'});return[t('Access protection removed; the hostname is public.')]}
   const r=await api('/api/projects/'+encodeURIComponent(id)+'/access',{method:'POST',body:JSON.stringify({emails,clients})});return r.warnings||[]}
 async function saveEdit(){const f=q('#edit-form'),p=projects.find(x=>x.id===editId);if(!p)return closeEdit();const body={displayName:f.displayName.value,localUrl:f.localUrl.value,origin:originFromForm(f)};if(p.kind==='named'){body.hostname=f.hostname.value;if(!f.tunnelName.disabled)body.tunnelName=f.tunnelName.value}else body.allowedEmails=f.allowedEmails.value;qa('#edit-form .field-error').forEach(el=>el.remove());const button=q('#edit-save');button.disabled=true;button.innerHTML='<span class="spinner" aria-hidden="true"></span>'+t('Saving…');const id=editId;busy[id]=t('Saving…');render();
-  try{const r=await api('/api/projects/'+encodeURIComponent(id)+'/update',{method:'POST',body:JSON.stringify(body)});delete projectErrors[id];if(p.kind==='named'){try{r.warnings=[...(r.warnings||[]),...await saveEditAccess(id)]}catch(err){r.warnings=[...(r.warnings||[]),t('Access was not updated: {error}',{error:err.message})]}try{r.warnings=[...(r.warnings||[]),...await saveEditOffline(id)]}catch(err){r.warnings=[...(r.warnings||[]),t('The offline page was not updated: {error}',{error:err.message})]}try{r.warnings=[...(r.warnings||[]),...await saveEditNoCache(id)]}catch(err){r.warnings=[...(r.warnings||[]),t('No cache was not changed: {error}',{error:err.message})]}try{r.warnings=[...(r.warnings||[]),...await saveEditWaf(id)]}catch(err){r.warnings=[...(r.warnings||[]),t('Protection was not changed: {error}',{error:err.message})]}}if(r.result&&r.result.state==='failed'){projectErrors[id]=describeError(r.result.error);projectErrors[id].detail=[projectErrors[id].detail,...(r.warnings||[])].filter(Boolean).join(' ');toast(t('Saved, but the restart failed: {error}',{error:projectErrors[id].title}),'error')}else if(r.warnings&&r.warnings.length)toast(t('Saved.')+' '+r.warnings.join(' '),'error',10000);else toast(r.restarted?t('Saved and restarted'):t('Saved'));button.disabled=false;closeEdit()}
-  catch(err){for(const issue of err.issues||[]){const el=issue.field&&f.elements[fieldName(issue.field)];if(el){el.setAttribute('aria-invalid','true');const hint=document.createElement('p');hint.className='hint field-error';hint.textContent=issue.reason+' '+issue.fix;el.parentElement.append(hint)}}toast(err.message,'error')}
+  try{const grouping=groupingFromForm(f),changes={};
+    if(grouping.folder!==(p.folder||''))changes.folder=grouping.folder;
+    if(JSON.stringify(grouping.tags)!==JSON.stringify(p.tags||[]))changes.tags=grouping.tags;
+    if(changes.tags){const distinct=new Map(changes.tags.map(tag=>[tag.toLowerCase(),tag]));
+      if(changes.tags.some(tag=>[...tag].length>32))throw new Error(t('Each tag must be at most 32 characters.'));
+      if(distinct.size>10)throw new Error(t('A project can have at most 10 tags.'));
+    }
+    const r=await api('/api/projects/'+encodeURIComponent(id)+'/update',{method:'POST',body:JSON.stringify(body)});if(Object.keys(changes).length)await api('/api/projects/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify(changes)});delete projectErrors[id];if(p.kind==='named'){try{r.warnings=[...(r.warnings||[]),...await saveEditAccess(id)]}catch(err){r.warnings=[...(r.warnings||[]),t('Access was not updated: {error}',{error:err.message})]}try{r.warnings=[...(r.warnings||[]),...await saveEditOffline(id)]}catch(err){r.warnings=[...(r.warnings||[]),t('The offline page was not updated: {error}',{error:err.message})]}try{r.warnings=[...(r.warnings||[]),...await saveEditNoCache(id)]}catch(err){r.warnings=[...(r.warnings||[]),t('No cache was not changed: {error}',{error:err.message})]}try{r.warnings=[...(r.warnings||[]),...await saveEditWaf(id)]}catch(err){r.warnings=[...(r.warnings||[]),t('Protection was not changed: {error}',{error:err.message})]}}if(r.result&&r.result.state==='failed'){projectErrors[id]=describeError(r.result.error);projectErrors[id].detail=[projectErrors[id].detail,...(r.warnings||[])].filter(Boolean).join(' ');toast(t('Saved, but the restart failed: {error}',{error:projectErrors[id].title}),'error')}else if(r.warnings&&r.warnings.length)toast(t('Saved.')+' '+r.warnings.join(' '),'error',10000);else toast(r.restarted?t('Saved and restarted'):t('Saved'));button.disabled=false;closeEdit()}
+  catch(err){for(const issue of err.issues||[]){const el=issue.field&&f.elements[fieldName(issue.field)];if(el){el.setAttribute('aria-invalid','true');const hint=document.createElement('p');hint.className='hint field-error';hint.textContent=[issue.reason,issue.fix].filter(Boolean).join(' ');el.parentElement.append(hint)}}toast(err.message,'error')}
   finally{button.disabled=false;button.textContent=t('Save changes');delete busy[id];await load()}}
 
 /* ---------- environment ---------- */
@@ -741,7 +875,7 @@ async function doctor(manual,deep){
 }
 
 /* ---------- menus ---------- */
-function closeMenus(){qa('.menu').forEach(m=>{if(m.id==='new-menu')m.hidden=true;else m.remove()});qa('[aria-expanded="true"]').forEach(b=>b.setAttribute('aria-expanded','false'));openMenu=null;if(streamRenderPending)queueMicrotask(renderStreamProjects)}
+function closeMenus(){qa('.menu').forEach(m=>{if(m.id==='new-menu')m.hidden=true;else m.remove()});qa('[data-row-menu][aria-expanded="true"],[data-action="new-menu"][aria-expanded="true"]').forEach(b=>b.setAttribute('aria-expanded','false'));openMenu=null;if(streamRenderPending)queueMicrotask(renderStreamProjects)}
 function toggleNewMenu(button){const menu=q('#new-menu');const open=menu.hidden;closeMenus();if(open){menu.hidden=false;button.setAttribute('aria-expanded','true');openMenu=menu;menu.querySelector('button').focus()}}
 function toggleRowMenu(button){const id=button.dataset.rowMenu;const already=button.parentElement.querySelector('.menu');closeMenus();if(already)return;const p=projects.find(x=>x.id===id);if(!p)return;button.insertAdjacentHTML('afterend',rowMenu(p));openMenu=button.nextElementSibling;button.setAttribute('aria-expanded','true');openMenu.querySelector('button').focus()}
 
@@ -753,11 +887,11 @@ function canClose(target){if(running)return false;const overlay=q('#wizard .draw
 function showStage(){q('#fields').classList.toggle('hidden',stage!==0);q('#review').classList.toggle('hidden',stage!==1);q('#running').classList.toggle('hidden',stage!==2);qa('.stepper li').forEach((el,i)=>el.classList.toggle('active',i<=stage));q('#continue').textContent=stage===0?t('Review changes'):stage===1?t('Confirm and run'):t('Done');q('#continue').disabled=stage===2&&running}
 function originFromForm(f){const origin={};for(const name of ['httpHostHeader','originServerName']){const v=String(f.elements['o_'+name].value||'').trim();if(v)origin[name]=v}for(const name of ['noTLSVerify','allowPrivateNetwork'])if(f.elements['o_'+name].checked)origin[name]=true;return origin}
 function fieldName(field){return field==='hostname'?'tunnelName':['httpHostHeader','originServerName','noTLSVerify','allowPrivateNetwork'].includes(field)?'o_'+field:field}
-function values(){const data=Object.fromEntries(new FormData(q('#setup-form')));for(const k of Object.keys(data))if(k.startsWith('o_'))delete data[k];const origin=originFromForm(q('#setup-form'));if(Object.keys(origin).length)data.origin=origin;if(mode!=='quick'||!String(data.allowedEmails||'').trim())delete data.allowedEmails;const zone=(q('#account-select').selectedOptions[0]?.dataset.zone||String(data.zone||'')).trim().toLowerCase().replace(/^\.+/,'');delete data.zone;if(mode==='named')data.hostname=data.tunnelName&&zone?data.tunnelName+'.'+zone:'';else{delete data.tunnelName;delete data.accountId}return {...data,profile:data.profile||'custom'}}
+function values(){const data=Object.fromEntries(new FormData(q('#setup-form')));for(const k of Object.keys(data))if(k.startsWith('o_'))delete data[k];const origin=originFromForm(q('#setup-form'));if(Object.keys(origin).length)data.origin=origin;if(mode!=='quick'||!String(data.allowedEmails||'').trim())delete data.allowedEmails;const zone=(q('#account-select').selectedOptions[0]?.dataset.zone||String(data.zone||'')).trim().toLowerCase().replace(/^\.+/,'');delete data.zone;if(mode==='named')data.hostname=data.tunnelName&&zone?data.tunnelName+'.'+zone:'';else{delete data.tunnelName;delete data.accountId}return {...data,...groupingFromForm(q('#setup-form')),profile:data.profile||'custom'}}
 function reveal(el){const box=el.closest('details');if(box)box.open=true;return el}
 function validate(data){let first=null;const mark=(name,bad)=>{const el=q('#setup-form [name='+name+']');el.setAttribute('aria-invalid',bad?'true':'false');if(bad&&!first)first=el};mark('displayName',!data.displayName);mark('localUrl',!/^https?:\/\//.test(data.localUrl||''));mark('projectPath',!String(data.projectPath||'').trim());if(mode==='named'){mark('tunnelName',!data.tunnelName);mark('zone',!data.hostname&&Boolean(data.tunnelName))}if(first){reveal(first).focus();throw new Error(mode==='named'&&!data.hostname?t('Enter a subdomain and a domain.'):t('Check the highlighted fields.'))}}
 function resultHtml(result){let html='';if(result&&result.state==='succeeded'){html='<div class="notice info"><b>'+icon('check')+' '+(mode==='named'?t('Connector started'):t('Quick Tunnel URL assigned'))+'</b>'+(result.publicUrl?'<div class="url-line"><a href="'+esc(result.publicUrl)+'" target="_blank" rel="noreferrer">'+esc(result.publicUrl)+'</a><button type="button" class="btn secondary sm" data-copy-url="'+esc(result.publicUrl)+'">'+icon('copy')+t('Copy URL')+'</button></div>':'')+'</div>'+(result.localDns&&result.localDns.issue?'<div class="notice warning" role="status"><b>'+esc(result.localDns.issue.reason)+'</b>'+esc(result.localDns.issue.fix)+(result.localDns.issue.code==='LOCAL_DNS_STALE'?'<div class="row-actions" style="margin-top:8px"><button type="button" class="btn primary sm" data-action="dns-flush">'+icon('refresh')+t('Clear DNS cache')+'</button></div>':'')+'</div>':'')}else{const d=describeError(result&&result.error);html='<div class="notice danger"><b>'+esc(d.title)+'</b>'+esc(d.detail)+'</div>'}return html+'<details><summary>'+t('Technical details')+'</summary><pre>'+esc(JSON.stringify(result,null,2))+'</pre></details>'}
-function markIssues(issues){let first=null;for(const issue of issues||[]){const el=issue.field&&q('#setup-form [name='+fieldName(issue.field)+']');if(el){reveal(el);el.setAttribute('aria-invalid','true');const box=el.closest('.field')||el.parentElement;let hint=box.querySelector('.field-error');if(!hint){hint=document.createElement('p');hint.className='hint field-error';box.append(hint)}hint.textContent=issue.reason+' '+issue.fix;first=first||el}}first?.focus()}
+function markIssues(issues){let first=null;for(const issue of issues||[]){const el=issue.field&&q('#setup-form [name='+fieldName(issue.field)+']');if(el){reveal(el);el.setAttribute('aria-invalid','true');const box=el.closest('.field')||el.parentElement;let hint=box.querySelector('.field-error');if(!hint){hint=document.createElement('p');hint.className='hint field-error';box.append(hint)}hint.textContent=[issue.reason,issue.fix].filter(Boolean).join(' ');first=first||el}}first?.focus()}
 function slug(value){return String(value||'').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,63)}
 async function next(){try{if(stage===0){const data=values();qa('#setup-form .field-error').forEach(el=>el.remove());validate(data);try{plan=await api('/api/plans/'+mode,{method:'POST',body:JSON.stringify(data)})}catch(err){markIssues(err.issues);throw err}q('#effects').innerHTML=plan.effects.map(x=>'<li>'+esc(x)+'</li>').join('');q('#plan-warnings').innerHTML=(plan.warnings||[]).map(w=>'<div class="notice warning" role="note">'+esc(w)+'</div>').join('');stage=1;showStage()}else if(stage===1){stage=2;running=true;showStage();q('#result').innerHTML='<span><span class="spinner" aria-hidden="true"></span>'+t('Running validated workflow…')+'</span>';const result=await api('/api/execute',{method:'POST',body:JSON.stringify({planId:plan.id,confirmations:plan.confirmations})});wizardResult=result;q('#result').innerHTML=resultHtml(result);if(result.state==='failed'&&result.projectId)projectErrors[result.projectId]=describeError(result.error);await load()}else closeWizard()}catch(e){if(stage===2)q('#result').innerHTML=resultHtml({state:'failed',error:{title:e.message}});toast(e.message,'error')}finally{if(stage===2){running=false;showStage()}}}
 
@@ -784,7 +918,13 @@ document.addEventListener('click',async e=>{
   if(btn.dataset.action==='checks-expand'){checksExpanded=!checksExpanded;return renderChecks()}
   if(btn.dataset.action==='dns-flush'){e.preventDefault();return flushDns(btn)}
   if(btn.dataset.dnsCheck){closeMenus();return checkDns(btn.dataset.dnsCheck,btn)}
-  if(btn.dataset.action==='start-all'||btn.dataset.action==='stop-all')return runBulkCommand(btn.dataset.action);
+  if(btn.dataset.filterTag!==undefined)return toggleTag(btn.dataset.filterTag);
+  const folder=btn.closest('[data-folder-group]')?.dataset.folderGroup;
+  if(btn.hasAttribute('data-toggle-folder')){
+    if(collapsedFolders.has(folder))collapsedFolders.delete(folder);else collapsedFolders.add(folder);
+    saveFilters();return render();
+  }
+  if(btn.dataset.action==='start-all'||btn.dataset.action==='stop-all')return runBulkCommand(btn.dataset.action,folder);
   if(btn.dataset.action==='details'&&btn.dataset.project){closeMenus();return toggleDetails(btn.dataset.project)}
   if(btn.dataset.action==='diag'&&btn.dataset.project)return runTool(btn,'diagnostics');
   if(btn.dataset.action==='traffic'&&btn.dataset.project)return loadTraffic(btn.dataset.project);
@@ -794,7 +934,8 @@ document.addEventListener('click',async e=>{
   if(btn.dataset.project&&btn.dataset.command){closeMenus();return runCommand(btn.dataset.project,btn.dataset.command)}
 });
 document.addEventListener('submit',async e=>{if(e.target.dataset.relinkProject){e.preventDefault();await relinkProject(e.target)}});
-document.addEventListener('input',e=>{const el=e.target;if(el.name==='tunnelName'){const clean=el.value.toLowerCase().replace(/[^a-z0-9-]/g,'-');if(clean!==el.value)el.value=clean;el.dataset.edited='true'}if(el.name==='displayName'){const tunnel=q('[name=tunnelName]');if(tunnel&&!tunnel.dataset.edited)tunnel.value=slug(el.value)}if(el.name==='zone')el.value=el.value.toLowerCase().replace(/\s/g,'');if(el.getAttribute('aria-invalid')==='true'){el.setAttribute('aria-invalid','false');(el.closest('.field')||el.parentElement).querySelector('.field-error')?.remove()}});
+document.addEventListener('focusin',e=>{if(e.target.name==='tags')updateTagSuggestions(e.target)});
+document.addEventListener('input',e=>{const el=e.target;if(el.name==='tags')updateTagSuggestions(el);if(el.name==='tunnelName'){const clean=el.value.toLowerCase().replace(/[^a-z0-9-]/g,'-');if(clean!==el.value)el.value=clean;el.dataset.edited='true'}if(el.name==='displayName'){const tunnel=q('[name=tunnelName]');if(tunnel&&!tunnel.dataset.edited)tunnel.value=slug(el.value)}if(el.name==='zone')el.value=el.value.toLowerCase().replace(/\s/g,'');if(el.getAttribute('aria-invalid')==='true'){el.setAttribute('aria-invalid','false');(el.closest('.field')||el.parentElement).querySelector('.field-error')?.remove()}});
 document.addEventListener('change',async e=>{const el=e.target;if(el.id==='account-select')return updateZone();if(el.name==='offlineOn'){q('#e-offline-fields').classList.toggle('hidden',!el.checked);return}if(el.name==='wafLogin')return syncWafInputs();try{if(el.dataset.setting)return saveSetting(el);if(el.hasAttribute('data-autostart'))return changeAutostart(el);if(el.dataset.autostartProject){await api('/api/projects/'+encodeURIComponent(el.dataset.autostartProject)+'/settings',{method:'POST',body:JSON.stringify({autoStart:el.checked})});toast(el.checked?t('Starts with the service'):t('Auto-start off'));const p=projects.find(x=>x.id===el.dataset.autostartProject);if(p)p.autoStart=el.checked;return}if(el.dataset.projectAccount){const id=el.dataset.projectAccount;const body={accountId:el.value};try{await api('/api/projects/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify(body)})}catch(err){if(!/Confirm/.test(err.message))throw err;if(!confirm(err.message+' '+t('Continue?'))){el.value=el.dataset.current;return}await api('/api/projects/'+encodeURIComponent(id)+'/settings',{method:'POST',body:JSON.stringify({...body,confirmNewTunnel:true})})}toast(t('Account updated. Start the project to create its tunnel there.'));load()}}catch(err){toast(err.message,'error');if(el.type==='checkbox')el.checked=!el.checked;if(el.dataset.projectAccount)el.value=el.dataset.current}});
 document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(openMenu){const owner=openMenu.previousElementSibling;closeMenus();owner?.focus?.();return}if(q('#edit').classList.contains('open')){closeEdit();return}if(q('#wizard').classList.contains('open')&&!running)closeWizard();else if(q('#settings').classList.contains('open'))closeSettings()});
 document.addEventListener('keydown',e=>{if(!openMenu||!['ArrowDown','ArrowUp'].includes(e.key))return;const items=qa('button',openMenu);const index=items.indexOf(document.activeElement);const nextIndex=(index+(e.key==='ArrowDown'?1:-1)+items.length)%items.length;items[nextIndex].focus();e.preventDefault()});

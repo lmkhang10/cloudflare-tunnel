@@ -125,8 +125,8 @@ export function createServer(options: { service?: any; sessionToken?: string; ma
       if (url.pathname === '/api/plans/quick') return handle(res, () => service.prepareQuick(body));
       if (url.pathname === '/api/plans/named') return handle(res, () => service.prepareNamed(body));
       if (url.pathname === '/api/execute') return handle(res, () => service.execute(body.planId, body.confirmations ?? []));
-      if (url.pathname === '/api/projects/start-all') return handle(res, async () => ({ results: await call('startAll') }));
-      if (url.pathname === '/api/projects/stop-all') return handle(res, async () => { await call('stopAll'); return { stopped: true }; });
+      if (url.pathname === '/api/projects/start-all') return handle(res, async () => ({ results: await call('startAll', { folder: body.folder }) }));
+      if (url.pathname === '/api/projects/stop-all') return handle(res, async () => { await call('stopAll', { folder: body.folder }); return { stopped: true }; });
       if (url.pathname === '/api/settings') return handle(res, async () => call('updateSettings', body));
       if (url.pathname === '/api/autostart') return handle(res, () => call('setAutostart', body.enabled));
       if (url.pathname === '/api/accounts/import') return handle(res, async () => call('importAccount', body));

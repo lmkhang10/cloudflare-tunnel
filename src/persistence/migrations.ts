@@ -154,4 +154,11 @@ export const migrations: Migration[] = [{
     ALTER TABLE projects_next RENAME TO projects;
     CREATE INDEX projects_path ON projects(path);
   `,
+}, {
+  version: 10,
+  sql: `
+    ALTER TABLE projects ADD COLUMN folder TEXT;
+    ALTER TABLE projects ADD COLUMN tags_json TEXT;
+    CREATE INDEX projects_folder ON projects(folder);
+  `,
 }];
