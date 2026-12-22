@@ -961,6 +961,7 @@ async function update() {
     const state = await service.checkForUpdates();
     print({ current: state.current, latest: state.latest, available: state.available, installKind: state.installKind, cloudflared: state.cloudflared, error: state.error });
     if (flag('--check') || !state.available) return;
+    if (state.installKind === 'renamed') return console.log(`Cloudflare Tunnel Kit is now Cloudflare Tool Kit, and this package no longer gets updates. Switch with: ${state.installCommand}`);
     if (state.installKind !== 'global') return console.log(`Update this copy with: ${state.installCommand}`);
     if (!await confirm(`Install cftk ${state.latest} now?`)) return;
     const client = await connectDaemon(dataDir);

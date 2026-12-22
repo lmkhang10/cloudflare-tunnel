@@ -9,7 +9,7 @@ HOSTNAME ?=
 PROJECT ?=
 BUMP ?= patch
 
-.PHONY: publish-legacy help setup global build test init doctor ui tray daemon daemon-stop autostart quick create start stop status npm-login publish-check publish release
+.PHONY: publish-legacy deprecate-legacy help setup global build test init doctor ui tray daemon daemon-stop autostart quick create start stop status npm-login publish-check publish release
 
 help: ## Xem các lệnh
 	@printf "Cloudflare Tool Kit\n\n"
@@ -91,22 +91,20 @@ publish-check: test ## Test + xem trước package sẽ publish
 	@$(NPM) whoami >/dev/null || (echo "Chưa đăng nhập npm. Chạy: make npm-login" && exit 1)
 	$(NPM) pack --dry-run
 
-publish: publish-check ## Publish version hiện tại lên npm (cả tên cũ cloudflare-tunnel-kit)
+publish: publish-check ## Publish version hiện tại lên npm
 	@test -z "$$(git status --porcelain)" || (echo "Working tree chưa sạch, commit trước khi publish." && exit 1)
-	@# Chạy lại sau khi tên mới đã gửi (ví dụ tên cũ lỗi OTP) thì bỏ qua tên mới thay vì lỗi 403.
-	@if $(NPM) view "$$(node -p "require('./package.json').name")@$$(node -p "require('./package.json').version")" version >/dev/null 2>&1; then echo "Tên mới đã có version này trên npm, bỏ qua."; else $(NPM) publish --access public; fi
-	$(MAKE) publish-legacy
+	$(NPM) publish --access public
 
-# Bản cài từ trước khi đổi tên cập nhật theo tên cũ, nên mỗi bản phát hành cũng publish dưới tên đó.
-# Đặt LEGACY=0 khi đã ngừng hỗ trợ tên cũ.
-LEGACY ?= 1
-publish-legacy: ## Publish lại version hiện tại dưới tên cũ cloudflare-tunnel-kit
-	@if [ "$(LEGACY)" = "1" ]; then node scripts/publish-legacy.mjs $(if $(OTP),--otp=$(OTP)); else echo "Bỏ qua tên cũ (LEGACY=0)."; fi
+# Tên cũ đã ngừng cập nhật. Hai lệnh dưới chỉ chạy một lần, không nằm trong publish/release.
+publish-legacy: test ## Publish bản cuối của tên cũ cloudflare-tunnel-kit (báo chuyển sang tên mới)
+	node scripts/publish-legacy.mjs $(if $(OTP),--otp=$(OTP))
+
+deprecate-legacy: ## Đánh dấu cloudflare-tunnel-kit là deprecated trên npm
+	$(NPM) deprecate cloudflare-tunnel-kit "Renamed to cloudflare-tool-kit; this package no longer gets updates. Switch: npm uninstall -g cloudflare-tunnel-kit && npm install -g cloudflare-tool-kit && cftk daemon restart"
 
 release: ## Bump version (BUMP=patch|minor|major), publish, push commit + tag
 	@test -z "$$(git status --porcelain)" || (echo "Working tree chưa sạch, commit trước khi release." && exit 1)
 	$(MAKE) publish-check
 	$(NPM) version $(BUMP) -m "chore: bump version to %s"
 	$(NPM) publish --access public
-	$(MAKE) publish-legacy
 	git push --follow-tags

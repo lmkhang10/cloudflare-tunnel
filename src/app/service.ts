@@ -778,7 +778,9 @@ export class TunnelKitService {
     if (!this.updates) throw new Error('Update checks are not available.');
     const before = this.updates.snapshot().latest;
     const state = await this.updates.check();
-    if (state.available && state.latest !== before) this.feed.push({ type: 'update-available', title: `cftk ${state.latest} is available`, message: state.installKind === 'global' ? 'Install it from the menu bar or Settings → Updates.' : `Update with: ${state.installCommand}`, notify: true });
+    if (state.available && state.latest !== before) this.feed.push(state.installKind === 'renamed'
+      ? { type: 'update-available', title: 'Cloudflare Tunnel Kit is now Cloudflare Tool Kit', message: `This package no longer gets updates; your projects carry over. Switch with: ${state.installCommand}`, notify: true }
+      : { type: 'update-available', title: `cftk ${state.latest} is available`, message: state.installKind === 'global' ? 'Install it from the menu bar or Settings → Updates.' : `Update with: ${state.installCommand}`, notify: true });
     return state;
   }
 

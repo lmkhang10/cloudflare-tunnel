@@ -50,7 +50,7 @@ cftk daemon restart
   ```
 
 - Rules, Workers and routes the kit created in Cloudflare keep their `cftunnel:` names, so it still recognizes them.
-- If you stay on `cloudflare-tunnel-kit` for now, nothing breaks: each release is also published under that name, so the update check keeps working, and `cftk doctor` (and the dashboard's checks) show how to switch. The old name will stop getting releases later.
+- `cloudflare-tunnel-kit` no longer gets updates. Its last version, 0.5.3, keeps working and shows how to switch in a notification, in **Settings → Updates** and in `cftk doctor`.
 
 ## Requirements
 

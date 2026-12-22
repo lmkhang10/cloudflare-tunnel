@@ -1,8 +1,10 @@
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import { runCommand } from '../providers/command-runner.js';
+import { LEGACY_PACKAGE_NAME, PACKAGE_NAME, SWITCH_COMMANDS } from './package-info.js';
 
-export type InstallKind = 'global' | 'local' | 'unknown';
+/** `renamed`: installed under the package name from before the rename, which gets no more releases. */
+export type InstallKind = 'global' | 'local' | 'unknown' | 'renamed';
 type Runner = (executable: string, args: string[], timeoutMs?: number) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
 export interface UpdateState {
@@ -32,20 +34,23 @@ export function cloudflaredUpgradeHint(executablePath?: string): string {
 /**
  * Checks the public npm registry and GitHub releases. Requests carry no identifiers beyond a User-Agent.
  * Only global npm installs are updated in place; project-local installs are left for the user to bump.
+ * Installs under the old package name are told how to switch to the new one instead.
  */
 export class UpdateService {
   private readonly state: UpdateState;
   private readonly packageName: string; private readonly nodePath: string; private readonly cliPath: string;
   private readonly fetchImpl: typeof fetch; private readonly run: Runner;
   private readonly cloudflared: () => Promise<{ version?: string; path?: string }>;
+  private readonly renamed: boolean;
   private installKindChecked = false;
 
   constructor(options: { packageName: string; currentVersion: string; nodePath: string; cliPath: string; fetchImpl?: typeof fetch; run?: Runner; cloudflared?: () => Promise<{ version?: string; path?: string }> }) {
-    this.packageName = options.packageName; this.nodePath = options.nodePath; this.cliPath = options.cliPath;
+    this.renamed = options.packageName === LEGACY_PACKAGE_NAME;
+    this.packageName = this.renamed ? PACKAGE_NAME : options.packageName; this.nodePath = options.nodePath; this.cliPath = options.cliPath;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.run = options.run ?? ((executable, args, timeoutMs) => runCommand({ executable, args, timeoutMs: timeoutMs ?? 30_000 }));
     this.cloudflared = options.cloudflared ?? (async () => ({}));
-    this.state = { current: options.currentVersion, available: false, installKind: 'unknown', installing: false, installCommand: `npm install --global ${options.packageName}@latest`, cloudflared: { available: false } };
+    this.state = { current: options.currentVersion, available: false, installKind: this.renamed ? 'renamed' : 'unknown', installing: false, installCommand: this.renamed ? SWITCH_COMMANDS : `npm install --global ${options.packageName}@latest`, cloudflared: { available: false } };
   }
 
   snapshot(): UpdateState { return { ...this.state, cloudflared: { ...this.state.cloudflared } }; }
@@ -53,7 +58,7 @@ export class UpdateService {
   private npmPath(): string { return path.join(path.dirname(this.nodePath), process.platform === 'win32' ? 'npm.cmd' : 'npm'); }
 
   async detectInstallKind(): Promise<InstallKind> {
-    if (this.installKindChecked) return this.state.installKind;
+    if (this.renamed || this.installKindChecked) return this.state.installKind;
     this.installKindChecked = true;
     try {
       const result = await this.run(this.npmPath(), ['root', '--global'], 15_000);
@@ -73,7 +78,7 @@ export class UpdateService {
     ]);
     this.state.checkedAt = new Date().toISOString();
     if (npm.status === 'fulfilled' && typeof npm.value?.version === 'string') {
-      this.state.latest = npm.value.version; this.state.available = compareVersions(npm.value.version, this.state.current) > 0; this.state.error = undefined;
+      this.state.latest = npm.value.version; this.state.available = this.renamed || compareVersions(npm.value.version, this.state.current) > 0; this.state.error = undefined;
     } else if (npm.status === 'rejected' && /HTTP 404/.test(reason(npm.reason))) {
       // Not published under this name yet (for example right after a rename): nothing newer exists to install.
       this.state.latest = this.state.current; this.state.available = false; this.state.error = undefined;
@@ -90,6 +95,7 @@ export class UpdateService {
 
   /** Installs the latest version globally and proves the new CLI runs before reporting success. */
   async install(): Promise<{ version: string }> {
+    if (this.renamed) throw new Error(`Cloudflare Tunnel Kit is now Cloudflare Tool Kit. Switch with: ${this.state.installCommand}`);
     if (this.state.installing) throw new Error('An update is already being installed.');
     this.state.installing = true;
     try {

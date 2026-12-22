@@ -7,6 +7,7 @@ import { spawnDetached } from '../daemon/client.js';
 import { folderMenuItems } from './folder-menu.js';
 import { trayIconPng } from './icon.js';
 import { logoPath } from './bundle.js';
+import { followRename } from '../app/package-info.js';
 import { resolveLocale, translator, type Translate } from '../i18n/index.js';
 
 const dataDir = process.env.CLOUDFLARE_TOOL_KIT_DATA_DIR ?? process.env.CLOUDFLARE_TUNNEL_KIT_DATA_DIR ?? '';
@@ -49,7 +50,7 @@ async function api(method: 'GET' | 'POST', pathname: string, body: unknown = {})
 async function ensureDaemon(): Promise<DaemonInfo | undefined> {
   daemon = await findDaemon(dataDir);
   if (daemon || !cliPath) return daemon;
-  try { await spawnDetached(nodePath, [cliPath, 'daemon', 'start']); } catch { return undefined; }
+  try { await spawnDetached(nodePath, [followRename(cliPath), 'daemon', 'start']); } catch { return undefined; }
   for (let attempt = 0; attempt < 75 && !daemon; attempt++) { await new Promise(resolve => setTimeout(resolve, 200)); daemon = await findDaemon(dataDir); }
   return daemon;
 }
@@ -100,7 +101,7 @@ async function relaunchForNewVersion(): Promise<void> {
   // The CLI reinstalls the desktop runtime if the new release pins another Electron, then starts a fresh tray.
   if (!cliPath) return;
   const t = currentTranslator();
-  try { await spawnDetached(nodePath, [cliPath, 'tray', '--yes', '--background', '--delay', '1500']); }
+  try { await spawnDetached(nodePath, [followRename(cliPath), 'tray', '--yes', '--background', '--delay', '1500']); }
   catch (error) { notify(t('Desktop update'), error instanceof Error ? error.message : String(error)); firstVersion = daemon?.version; return; }
   quitting = true; app.exit(0);
 }
