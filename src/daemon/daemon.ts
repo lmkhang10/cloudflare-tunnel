@@ -13,7 +13,7 @@ import { ConnectorHealthMonitor, ConnectorWatchdog } from './watchdog.js';
 import { TRAFFIC_CHECK_MS, TrafficMonitor } from './traffic-monitor.js';
 import { readReady } from '../providers/connector-metrics.js';
 import { launchTray, runtimeStatus } from '../desktop/runtime.js';
-import { appBundleBinary } from '../desktop/bundle.js';
+import { syncAppBundle } from '../desktop/bundle.js';
 import { withCommonBinDirs, withSystemResolver } from '../providers/executables.js';
 
 export interface DaemonOptions { dataDir: string; version: string; nodePath: string; cliPath: string; port?: number; tray?: boolean; echo?: boolean; }
@@ -146,7 +146,7 @@ async function runOwnedDaemon(options: DaemonOptions, paths: ReturnType<typeof a
 
   await restoreProjects(service, resume?.projectIds ?? [], log);
   if (shuttingDown) return exited;
-  if (options.tray !== false && service.getSettings().trayEnabled) void startTray(options, paths.runtimeDir, log);
+  if (options.tray !== false) void startTray(options, paths.runtimeDir, service.getSettings().trayEnabled, log);
 
   let lastUpdateCheckAt: number | undefined;
   let checkingForUpdates = false;
@@ -220,11 +220,19 @@ async function restoreProjects(service: TunnelKitService, projectIds: string[], 
   }));
 }
 
-async function startTray(options: DaemonOptions, runtimeDir: string, log: Logger): Promise<void> {
+/** Repairs the macOS app even when the tray does not start with the service: it can still be opened from the Dock. */
+async function startTray(options: DaemonOptions, runtimeDir: string, launch: boolean, log: Logger): Promise<void> {
   const runtime = runtimeStatus(runtimeDir);
   if (!runtime.installed || !runtime.binary) return;
   if (!runtime.current) log('warn', `Desktop runtime ${runtime.version} differs from ${runtime.expected}; run \`cftk tray\` to update it.`);
-  try { await launchTray({ binary: runtime.binary, appBinary: process.platform === 'darwin' ? appBundleBinary() : undefined, dataDir: options.dataDir, nodePath: options.nodePath, cliPath: options.cliPath }); }
+  const { dataDir, nodePath, cliPath, version } = options;
+  let appBinary: string | undefined;
+  if (process.platform === 'darwin') {
+    try { appBinary = await syncAppBundle({ runtime, config: { version, nodePath, cliPath, dataDir } }); }
+    catch (error) { log('warn', `Could not update the macOS app; run \`cftk tray --reinstall-app\`: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+  if (!launch) return;
+  try { await launchTray({ binary: runtime.binary, appBinary, dataDir, nodePath, cliPath }); }
   catch (error) { log('warn', `Could not start the menu bar app: ${error instanceof Error ? error.message : String(error)}`); }
 }
 

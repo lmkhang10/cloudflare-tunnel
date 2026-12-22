@@ -47,7 +47,12 @@ test('reports the desktop runtime as missing, outdated, or current', async () =>
 
 import { readFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { bundleIsCurrent, installAppBundle, readBundleConfig, createServer } from '../dist/index.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import * as kit from '../dist/index.js';
+import { appBundleBinary, bundleIsCurrent, desktopMainPath, installAppBundle, readBundleConfig, createServer } from '../dist/index.js';
+
+const { syncAppBundle } = kit;
 
 test('builds a Dock-ready app bundle that records how to reach the CLI', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'cf-bundle-'));
@@ -89,6 +94,102 @@ test('keeps the installed bundle if signing its replacement fails', async t => {
   await assert.rejects(installAppBundle({ electronBinary, config: { ...config, version: '2.0.0' }, target, run }), /Could not sign/);
   assert.equal(bundleIsCurrent(config, target), true);
 });
+/** A runtime folder and an app bundle built from it; `run` copies nothing real and signs nothing. */
+async function appFixture(t) {
+  const root = await mkdtemp(path.join(tmpdir(), 'cf-app-sync-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = path.join(root, 'Applications', 'Cloudflare Tool Kit.app');
+  const state = { signs: 0, signExit: 0 };
+  const run = async (command, args) => {
+    if (command === 'cp') {
+      await mkdir(path.join(args[2], 'Contents', 'MacOS'), { recursive: true });
+      await writeFile(path.join(args[2], 'Contents', 'MacOS', 'Electron'), '');
+    }
+    if (command === 'codesign') { state.signs++; return { exitCode: state.signExit, stdout: '', stderr: 'no identity' }; }
+    return { exitCode: 0, stdout: '', stderr: '' };
+  };
+  const runtime = { installed: true, current: true, version: ELECTRON_VERSION, expected: ELECTRON_VERSION, binary: '/runtime/dist/Electron.app/Contents/MacOS/Electron' };
+  const config = { version: '1.0.0', nodePath: '/bin/node', cliPath: '/lib/cloudflare-tool-kit/dist/cli/main.js', dataDir: '/data' };
+  const appDir = path.join(target, 'Contents', 'Resources', 'app');
+  /** Points the installed app at another install, as the package before the rename left it. */
+  const editConfig = async changes => writeFile(path.join(appDir, 'config.json'), JSON.stringify({ ...readBundleConfig(target), ...changes }));
+  return { root, target, appDir, state, run, runtime, config, editConfig };
+}
+
+test('an app built by an uninstalled package is rebuilt for this install before it opens', async t => {
+  const { target, run, runtime, config, editConfig, state } = await appFixture(t);
+  await installAppBundle({ electronBinary: runtime.binary, config, target, run });
+  await editConfig({ main: '/lib/cloudflare-tunnel-kit/dist/desktop/main.js', cliPath: '/lib/cloudflare-tunnel-kit/dist/cli/main.js' });
+
+  assert.equal(await syncAppBundle({ runtime, config, target, run }), appBundleBinary(target));
+  assert.equal(readBundleConfig(target).main, desktopMainPath());
+  assert.equal(readBundleConfig(target).cliPath, config.cliPath);
+  assert.equal(state.signs, 2);
+
+  await syncAppBundle({ runtime, config, target, run });
+  assert.equal(state.signs, 2, 'a current app is left alone');
+});
+
+test('syncing never creates an app the user did not install, nor touches one from elsewhere', async t => {
+  const { target, run, runtime, config, state } = await appFixture(t);
+  assert.equal(await syncAppBundle({ runtime, config, target, run }), undefined);
+  assert.equal(existsSync(target), false);
+  await mkdir(target, { recursive: true });
+  assert.equal(await syncAppBundle({ runtime, config, target, run }), undefined);
+  assert.equal(state.signs, 0);
+});
+
+test('an app rebuilt from an older runtime still counts as outdated for `cftk tray`', async t => {
+  const { target, run, runtime, config, editConfig } = await appFixture(t);
+  await installAppBundle({ electronBinary: runtime.binary, config, target, run });
+  await editConfig({ main: '/gone/main.js' });
+  await syncAppBundle({ runtime: { ...runtime, current: false, version: '1.0.0' }, config, target, run });
+  assert.equal(readBundleConfig(target).main, desktopMainPath());
+  assert.equal(bundleIsCurrent(config, target), false);
+});
+
+test('a failed rebuild is reported, so the caller opens the plain runtime instead', async t => {
+  const { target, run, runtime, config, editConfig, state } = await appFixture(t);
+  await installAppBundle({ electronBinary: runtime.binary, config, target, run });
+  await editConfig({ main: '/gone/main.js' });
+  state.signExit = 1;
+  await assert.rejects(syncAppBundle({ runtime, config, target, run }), /Could not sign/);
+});
+
+test('the app follows the package rename when only the new package is installed', async t => {
+  const { root, target, appDir, run, runtime, config, editConfig } = await appFixture(t);
+  await installAppBundle({ electronBinary: runtime.binary, config, target, run });
+  const modules = path.join(root, 'lib', 'node_modules');
+  const current = path.join(modules, 'cloudflare-tool-kit', 'dist', 'desktop'); const legacy = path.join(modules, 'cloudflare-tunnel-kit', 'dist');
+  await mkdir(current, { recursive: true });
+  await writeFile(path.join(current, 'main.js'), 'console.log(process.env.CFTUNNEL_CLI);');
+  await writeFile(path.join(current, 'package.json'), '{"type":"module"}');
+  await editConfig({ main: path.join(legacy, 'desktop', 'main.js'), cliPath: path.join(legacy, 'cli', 'main.js') });
+  assert.equal(await runLauncher(appDir), path.join(modules, 'cloudflare-tool-kit', 'dist', 'cli', 'main.js'));
+});
+
+test('the app explains how to repair itself when its package is gone', async t => {
+  const { target, appDir, run, runtime, config, editConfig } = await appFixture(t);
+  await installAppBundle({ electronBinary: runtime.binary, config, target, run });
+  await editConfig({ main: '/gone/dist/desktop/main.js' });
+  // Stands in for Electron's built-in module, which plain Node does not have.
+  const electron = path.join(appDir, 'node_modules', 'electron');
+  await mkdir(electron, { recursive: true });
+  await writeFile(path.join(electron, 'package.json'), '{"type":"module","main":"index.js"}');
+  await writeFile(path.join(electron, 'index.js'), 'export const dialog = { showErrorBox: (title, text) => console.log(title, text) }; export const app = { exit: code => process.exit(code) };');
+  const output = await runLauncher(appDir);
+  assert.match(output, /npm install --global cloudflare-tool-kit && cftk tray/);
+  assert.match(output, /\/gone\/dist\/desktop\/main\.js/);
+});
+
+/** Runs the bundle's entry point with plain Node and returns what it printed. */
+async function runLauncher(appDir) {
+  const env = { ...process.env }; delete env.CFTUNNEL_CLI; delete env.CFTUNNEL_NODE;
+  // The repair message ends with a nonzero exit; what it printed is still the result.
+  const result = await promisify(execFile)(process.execPath, [path.join(appDir, 'main.js')], { env }).catch(error => error);
+  return result.stdout.trim();
+}
+
 test('serves the logo and favicon from the package assets', async () => {
   const server = createServer({});
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

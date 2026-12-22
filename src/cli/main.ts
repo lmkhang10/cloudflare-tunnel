@@ -13,7 +13,7 @@ import { chooseLauncher, runWizard } from './wizard.js';
 import { connectDaemon, remoteService, spawnDaemon, type DaemonClient } from '../daemon/client.js';
 import { pidAlive } from '../daemon/lock.js';
 import { installRuntime, launchTray, runtimeStatus, ELECTRON_VERSION } from '../desktop/runtime.js';
-import { appBundleBinary, bundleIsCurrent, installAppBundle, removeLegacyAppBundle } from '../desktop/bundle.js';
+import { appBundleBinary, bundleIsCurrent, installAppBundle, removeLegacyAppBundle, syncAppBundle } from '../desktop/bundle.js';
 import { createAutostartBackend } from '../providers/autostart/index.js';
 import { withSystemResolver } from '../providers/executables.js';
 import { spawn } from 'node:child_process';
@@ -356,6 +356,7 @@ async function openUi(options: { browser?: boolean } = {}) {
   const client = await ensureDaemon({ tray: browser || flag('--no-open') || !runtime.installed });
   console.log(`Cloudflare Tool Kit v${client.info.version} running in the background at ${client.info.url}`);
   if (!browser && !flag('--no-open') && runtime.installed && runtime.binary) {
+    if (process.platform === 'darwin') try { await syncAppBundle({ runtime, config: bundleConfig }); } catch { /* the plain runtime opens below */ }
     try {
       await launchDesktop(runtime.binary, true);
       console.log('Opened the Cloudflare Tool Kit window. Use the menu bar icon to reopen it.');

@@ -3,7 +3,8 @@ import path from 'node:path';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runCommand } from '../providers/command-runner.js';
-import { desktopMainPath, ELECTRON_VERSION } from './runtime.js';
+import { LEGACY_PACKAGE_NAME, PACKAGE_NAME } from '../app/package-info.js';
+import { desktopMainPath, ELECTRON_VERSION, type RuntimeStatus } from './runtime.js';
 
 export const APP_NAME = 'Cloudflare Tool Kit';
 export const APP_BUNDLE_ID = 'vn.cftunnel.app';
@@ -37,11 +38,28 @@ export function bundleIsCurrent(config: Omit<BundleConfig, 'main' | 'electron'>,
 }
 
 /**
+ * Rebuilds an installed app that points at another install: the package before the rename, an older version, or a
+ * Node version that nvm removed. Opening it as it is fails with "Cannot find module".
+ * Returns the app's binary, or undefined when this tool's app is not installed. Throws when the rebuild fails.
+ */
+export async function syncAppBundle(options: { runtime: RuntimeStatus; config: Omit<BundleConfig, 'main' | 'electron'>; target?: string; run?: Runner }): Promise<string | undefined> {
+  const { runtime, config, run, target = appBundlePath() } = options;
+  if (!readBundleConfig(target)) return undefined;
+  if (!bundleIsCurrent(config, target)) {
+    if (!runtime.binary) return undefined;
+    try { await installAppBundle({ electronBinary: runtime.binary, electronVersion: runtime.version, config, target, run }); }
+    // `cftk tray` may have rebuilt it at the same moment.
+    catch (error) { if (!bundleIsCurrent(config, target)) throw error; }
+  }
+  return appBundleBinary(target);
+}
+
+/**
  * Builds ~/Applications/Cloudflare Tool Kit.app from the downloaded Electron runtime, so the app has its own name,
  * icon, and Dock identity ("Keep in Dock" then launches this app, not a bare Electron).
  * The Electron copy is an APFS clone when possible, so it takes almost no extra disk space.
  */
-export async function installAppBundle(options: { electronBinary: string; config: Omit<BundleConfig, 'main' | 'electron'>; target?: string; run?: Runner }): Promise<string> {
+export async function installAppBundle(options: { electronBinary: string; electronVersion?: string; config: Omit<BundleConfig, 'main' | 'electron'>; target?: string; run?: Runner }): Promise<string> {
   const run: Runner = options.run ?? ((executable, args) => runCommand({ executable, args, timeoutMs: 120_000 }));
   const target = options.target ?? appBundlePath();
   const source = options.electronBinary.slice(0, options.electronBinary.indexOf('.app/') + 4);
@@ -52,7 +70,7 @@ export async function installAppBundle(options: { electronBinary: string; config
   const previous = path.join(work, 'previous.app');
   let keepBackup = false;
   try {
-    await prepareAppBundle(source, staged, options.config, run);
+    await prepareAppBundle(source, staged, { ...options.config, electron: options.electronVersion ?? ELECTRON_VERSION, main: desktopMainPath() }, run);
     if (existsSync(target)) renameSync(target, previous);
     try { renameSync(staged, target); }
     catch (error) {
@@ -70,7 +88,29 @@ export async function installAppBundle(options: { electronBinary: string; config
   return target;
 }
 
-async function prepareAppBundle(source: string, target: string, bundleConfig: Omit<BundleConfig, 'main' | 'electron'>, run: Runner): Promise<void> {
+/**
+ * The app's entry point. It runs without the package, so it must cope on its own when the package it was built from
+ * is gone: it follows the rename when the new package sits next to the old one, else it says how to repair the app.
+ */
+const LAUNCHER = `import { existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
+const renamed = file => file.replace(/([\\\\/])${LEGACY_PACKAGE_NAME}(?=[\\\\/])/, '$1${PACKAGE_NAME}');
+const moved = !existsSync(config.main) && existsSync(renamed(config.main));
+const main = moved ? renamed(config.main) : config.main;
+if (existsSync(main)) {
+  process.env.CFTUNNEL_NODE ??= config.nodePath;
+  process.env.CFTUNNEL_CLI ??= moved ? renamed(config.cliPath) : config.cliPath;
+  process.env.CLOUDFLARE_TOOL_KIT_DATA_DIR ??= config.dataDir;
+  await import(pathToFileURL(main).href);
+} else {
+  const { app, dialog } = await import('electron');
+  dialog.showErrorBox('${APP_NAME} needs a repair', 'The cftk package this app was built from is no longer installed. To repair the app, run this in Terminal:\\n\\nnpm install --global ${PACKAGE_NAME} && cftk tray\\n\\nMissing: ' + main);
+  app.exit(1);
+}
+`;
+
+async function prepareAppBundle(source: string, target: string, config: BundleConfig, run: Runner): Promise<void> {
   if ((await run('cp', ['-cR', source, target])).exitCode !== 0) {
     rmSync(target, { recursive: true, force: true });
     const copied = await run('cp', ['-R', source, target]);
@@ -88,19 +128,9 @@ async function prepareAppBundle(source: string, target: string, bundleConfig: Om
   // Electron loads Resources/app before its default app; this tiny app sets the environment and loads the real main.
   const appDir = path.join(contents, 'Resources', 'app');
   mkdirSync(appDir, { recursive: true });
-  const config: BundleConfig = { ...bundleConfig, electron: ELECTRON_VERSION, main: desktopMainPath() };
   writeFileSync(path.join(appDir, 'config.json'), JSON.stringify(config, null, 2));
-  writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cloudflare-tool-kit-desktop', productName: APP_NAME, version: bundleConfig.version, type: 'module', main: 'main.js' }, null, 2));
-  writeFileSync(path.join(appDir, 'main.js'), [
-    "import { readFileSync } from 'node:fs';",
-    "import { pathToFileURL } from 'node:url';",
-    "const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));",
-    'process.env.CFTUNNEL_NODE ??= config.nodePath;',
-    'process.env.CFTUNNEL_CLI ??= config.cliPath;',
-    'process.env.CLOUDFLARE_TOOL_KIT_DATA_DIR ??= config.dataDir;',
-    'await import(pathToFileURL(config.main).href);',
-    '',
-  ].join('\n'));
+  writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'cloudflare-tool-kit-desktop', productName: APP_NAME, version: config.version, type: 'module', main: 'main.js' }, null, 2));
+  writeFileSync(path.join(appDir, 'main.js'), LAUNCHER);
 
   // Editing Info.plist invalidates Electron's signature; an ad-hoc signature lets macOS launch the local copy.
   const signed = await run('codesign', ['--force', '--deep', '--sign', '-', target]);

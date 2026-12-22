@@ -43,6 +43,12 @@ cftk daemon restart
 - Your projects, accounts and tokens carry over: the first run after the background service stops moves the data folder to `cloudflare-tool-kit` and leaves a link at the old path.
 - `CLOUDFLARE_TUNNEL_KIT_DATA_DIR` and `CLOUDFLARE_TUNNEL_KIT_UI_PORT` still work; the new names are `CLOUDFLARE_TOOL_KIT_*`.
 - Launch at login is pointed at the new install the next time the service starts. `cftk tray` builds `Cloudflare Tool Kit.app` and removes the old app; keep the new one in the Dock.
+- If the app reports `Cannot find module '…/dist/desktop/main.js'` or asks for a repair, it still points to a package or Node version that was removed. Rebuild it (your projects and tokens stay):
+
+  ```bash
+  npm install --global cloudflare-tool-kit@latest && cftk tray --yes && cftk daemon restart
+  ```
+
 - Rules, Workers and routes the kit created in Cloudflare keep their `cftunnel:` names, so it still recognizes them.
 - If you stay on `cloudflare-tunnel-kit` for now, nothing breaks: each release is also published under that name, so the update check keeps working, and `cftk doctor` (and the dashboard's checks) show how to switch. The old name will stop getting releases later.
 
